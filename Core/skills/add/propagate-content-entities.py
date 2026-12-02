@@ -122,6 +122,7 @@ def propagate(path, stats):
             # realpath, not abspath: /tmp → /private/tmp on macOS, and any symlinked folder,
             # would otherwise leave the two sides disagreeing and reproduce the climb.
             rel = os.path.relpath(os.path.realpath(path), os.path.realpath(os.path.dirname(epath)))
+            rel = rel.replace(os.sep, "/")   # a markdown link needs forward slashes; relpath gives backslashes on Windows
             backlink = f"- [{title}]({pe.url_escape(rel)})"   # parens break a markdown link; see the sister script
             if os.path.exists(epath):
                 etext = open(epath, encoding="utf-8").read()
