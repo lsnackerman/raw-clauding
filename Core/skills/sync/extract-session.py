@@ -118,6 +118,21 @@ def find_latest_session(sessions_dir):
     return session_files[0].stem  # Return session ID without .jsonl
 
 
+def relative_to_root(path):
+    """A tool's file path, relative to the system root when it's inside it.
+
+    On Windows the transcript's paths and this script's own location use
+    backslashes (or forward slashes, `C:/...`) and the drive letter's case
+    varies, so compare in one form there; elsewhere a plain prefix match.
+    """
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    root = os.path.dirname(os.path.dirname(os.path.dirname(script_dir)))
+    if os.name == 'nt':
+        p, r = path.replace('\\', '/'), root.replace('\\', '/').rstrip('/') + '/'
+        return p[len(r):] if p.lower().startswith(r.lower()) else path
+    return path.replace(root + '/', '')
+
+
 def format_tool_annotation(tool_name, tool_input):
     """Format a tool call with its most useful parameter for LOG context.
 
@@ -129,19 +144,13 @@ def format_tool_annotation(tool_name, tool_input):
     if tool_name in ('Read', 'Write', 'Edit', 'NotebookEdit'):
         path = tool_input.get('file_path', '') or tool_input.get('path', '')
         if path:
-            script_dir = os.path.dirname(os.path.abspath(__file__))
-            project_root = os.path.dirname(os.path.dirname(os.path.dirname(script_dir)))
-            path = path.replace(project_root + '/', '')
-            return f"{tool_name} {path}"
+            return f"{tool_name} {relative_to_root(path)}"
 
     # StrReplace (Cursor): show path + sizes
     if tool_name == 'StrReplace':
         path = tool_input.get('path', '')
         if path:
-            script_dir = os.path.dirname(os.path.abspath(__file__))
-            project_root = os.path.dirname(os.path.dirname(os.path.dirname(script_dir)))
-            path = path.replace(project_root + '/', '')
-            return f"{tool_name} {path}"
+            return f"{tool_name} {relative_to_root(path)}"
 
     # Search tools: show what was searched for
     # Claude Code uses pattern; Cursor uses glob_pattern/pattern
@@ -469,7 +478,8 @@ def main():
     if len(sys.argv) > 1:
         arg = sys.argv[1]
         # Direct path to a .jsonl file (for context-limit continuations)
-        if arg.endswith('.jsonl') and os.path.sep in arg:
+        # Either separator: on Windows, Git Bash hands over C:/... with forward slashes.
+        if arg.endswith('.jsonl') and ('/' in arg or os.path.sep in arg):
             session_file = Path(arg)
             if not session_file.exists():
                 print(f"Session file not found: {session_file}")

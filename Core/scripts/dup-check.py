@@ -99,7 +99,7 @@ def main():
     for f in ("ALIVE.md", "PULLING.md", "THREADS.md"):
         p = root / f
         if p.exists():
-            catalog[f] = [(raw, sig(body)) for raw, body in items(p.read_text(errors="ignore"), a.recent)]
+            catalog[f] = [(raw, sig(body)) for raw, body in items(p.read_text(encoding="utf-8", errors="ignore"), a.recent)]
 
     # Empty-guard: a gate that scanned nothing must NOT report clean. "Total over the empty
     # set" is the most dangerous false green there is — it looks identical to real success.
