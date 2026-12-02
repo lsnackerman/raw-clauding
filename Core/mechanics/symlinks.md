@@ -77,6 +77,39 @@ Concretely: `Core/mechanics/archiving.md` puts `ARCHIVE-OS` beside your system a
 
 ---
 
+## Deleting a link
+
+A link is a pointer, so deleting it is safe. What isn't safe is a command that goes *through* it to the files inside. Measured on Linux symlinks (GNU coreutils 9.7), Windows 11 junctions (Git Bash, `cmd`, PowerShell 5.1) and Python 3.12, with a throwaway folder each time:
+
+| Command                            | Where                       | What it does                                     |
+| ---------------------------------- | --------------------------- | ------------------------------------------------ |
+| `rm link`                          | Bash (Linux, WSL, Git Bash) | removes the link                                 |
+| `rm link/`                         | Bash                        | refuses; deletes nothing                         |
+| `rm -rf link`                      | Bash                        | removes the link                                 |
+| `rm -rf link/`, `rm -rf link/*`    | Bash                        | **empties the real folder**; the link stays      |
+| `find link/ -delete`               | Bash                        | **empties the real folder**                      |
+| `rmdir link`, `rmdir link\`        | `cmd`                       | removes the link                                 |
+| `rmdir /s /q link`                 | `cmd`                       | removes the link                                 |
+| `rmdir /s /q link\`                | `cmd`                       | **empties the real folder** and removes the link |
+| `del /s /q link`                   | `cmd`                       | **empties the real folder**                      |
+| `Remove-Item link -Recurse`        | PowerShell 5.1              | removes the link                                 |
+| `Remove-Item link\* -Recurse`      | PowerShell 5.1              | **empties the real folder**                      |
+| `rmdir /s link`, `rm -rf link`     | PowerShell 5.1              | error (both are `Remove-Item`); deletes nothing  |
+| `shutil.rmtree("link")`            | Python 3.12                 | refuses; deletes nothing                         |
+| `shutil.rmtree("link/")`           | Python 3.12, Linux          | **empties the real folder**                      |
+| delete the folder holding the link | any of the above            | removes the link only                            |
+
+The pattern: a path that continues past the link (`link/`, `link\`, `link/*`) acts on the real files, and `del /s` does so even when given the bare link. A delete that can't recurse (`rm`, `rmdir` without `/s`) can only remove the link. `[ -L path ]` can't tell you whether you're about to go through: it is false for `link/`, and false for any path below a link.
+
+Two consequences that aren't about the command:
+
+- **Deleting all of `.claude/` keeps your files but takes `.claude/settings.local.json` with it.** That file holds the hook that remakes the links, and any permissions you approved. Nothing remakes the links at the next session start; run `bash Core/scripts/ensure-symlinks.sh --check` yourself.
+- **If `Core/auto-memory`'s contents are deleted, the next session start writes the starter `MEMORY.md` into the empty folder and says nothing.**
+
+Not measured: macOS (BSD `rm` and `find`), PowerShell 7, clicks in File Explorer (the shell's delete call was measured in its place: deleting a junction, to the Recycle Bin or permanently, took only the link), and emptying a Recycle Bin that holds a junction.
+
+---
+
 ## Bulk-substitution gotcha (sed/find across symlinked directories)
 
 **Sweep hygiene first: filter, never blanket-sed the whole tree.** *(Commands below are macOS/BSD `sed`; GNU `sed` takes `-i` with no argument.)* **(1) `sed -i ''` rewrites every matched file even when it changes nothing**, which touches every file's modification time; if a sync client watches the tree (iCloud, Dropbox) that means a full re-sync and sometimes `filename 2.md` **conflict copies**. **Fix: match first** (`grep -rl 'PATTERN' … | tr '\n' '\0' | xargs -0 sed -i '' 's/…/…/g'`), so only files that contain the pattern get rewritten. **(2) A batched `-exec sed {} +` fails on the first symlink** in the batch (your `.claude/*` links): `sed` refuses with *"in-place editing only works for regular files"* and none of that batch changes. Easy to miss in a long run → add `-type f -not -path '*/.claude/*'`.

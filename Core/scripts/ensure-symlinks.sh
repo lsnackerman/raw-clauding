@@ -552,7 +552,7 @@ if [ "$MANUAL" = "1" ]; then
   elif [ "$skills_linked" -gt "$skills_expected" ] || [ "$rules_linked" -gt "$rules_expected" ]; then
     echo "Note: .claude/ has more links than Core/ has skills or rules." >&2
     echo "   Left-overs from something you renamed or removed. Harmless, but they'll" >&2
-    echo "   load every session — delete the extras from .claude/skills or .claude/rules." >&2
+    echo "   load every session — delete the extra links themselves (\`rm .claude/skills/<name>\`: no -r, no trailing slash)." >&2
   fi
 
   if [ "$skills_expected" = "0" ] || [ "$rules_expected" = "0" ]; then
