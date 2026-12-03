@@ -9,7 +9,7 @@ for f in glob.glob(f"{LIB}/**/*.md", recursive=True):
     # modifier tags (city / cuisine / tool-domain) — include them. people/ still excluded:
     # their tags are a CRM-relationship vocabulary (student / cold-outreach / cohort), not
     # content topics, so they'd be noise in the /add reuse-reference. repos/ = cloned code.
-    if any(x in f for x in ("/people/","/repos/")): continue
+    if any(x in f.replace(os.sep, "/") for x in ("/people/","/repos/")): continue  # glob gives backslashes on Windows
     t=open(f,encoding="utf-8",errors="replace").read()
     if not t.startswith("---"): continue
     end=t.find("\n---",3); fm=t[:end] if end>0 else ""

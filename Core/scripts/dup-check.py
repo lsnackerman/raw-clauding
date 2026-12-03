@@ -75,6 +75,12 @@ def sig(body):
 
 
 def main():
+    # A Windows console defaults to cp1252, and the ✓/⚠/↔ below would raise
+    # UnicodeEncodeError and kill the /wrap check. Write UTF-8 regardless.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8', errors='replace')
+
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default=None,
                     help="repo root (default: self-locate via AGENTS.md walk-up, cwd-independent)")
@@ -93,7 +99,7 @@ def main():
     for f in ("ALIVE.md", "PULLING.md", "THREADS.md"):
         p = root / f
         if p.exists():
-            catalog[f] = [(raw, sig(body)) for raw, body in items(p.read_text(errors="ignore"), a.recent)]
+            catalog[f] = [(raw, sig(body)) for raw, body in items(p.read_text(encoding="utf-8", errors="ignore"), a.recent)]
 
     # Empty-guard: a gate that scanned nothing must NOT report clean. "Total over the empty
     # set" is the most dangerous false green there is — it looks identical to real success.
