@@ -54,6 +54,18 @@ The test: before you prune, ask "what exists only here that future-us will want 
 
 ---
 
+## Delete a link, never through it
+
+Some paths here are links to folders elsewhere: each skill in `.claude/skills/`, `.claude/rules` on native Windows, and `Core/auto-memory`, which holds your memory. Delete the link and only the link goes; the setup script makes it again at the next session start. Delete *through* it and the real files go. For memory that loss is silent: the next session start writes a fresh `MEMORY.md` into the empty folder, so it looks like a new install.
+
+**Remove a link with a delete that can't recurse: `rm path` in Bash (Git Bash too), `rmdir path` in `cmd`.** It removes the link and nothing else, and given a wrong path (a trailing slash, a real folder) it fails instead of deleting. Don't use `rm -rf` or `rmdir /s` on a link: one stray slash (`rm -rf link/`, `rmdir /s link\`) empties the real folder.
+
+**A command that empties a link's contents (`link/`, `link/*`, `del /s link`, `find link/ -delete`) is never clean-up. Stop, say which folder it would empty (`readlink path`), and ask.** Deleting one file you mean to delete, such as a stale memory entry, is ordinary work.
+
+*(Each command measured on Linux symlinks and Windows junctions: `Core/mechanics/symlinks.md` § Deleting a link.)*
+
+---
+
 ## Check before creating
 
 Before creating a new doc:

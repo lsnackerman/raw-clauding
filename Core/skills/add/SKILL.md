@@ -102,6 +102,8 @@ Otherwise: WebFetch can't pull YouTube captions or descriptions. **`yt-dlp` can,
 
 **On WSL / Ubuntu** (the non-Mac path), Python is already 3.12 but `pip install` is blocked outside a sandbox (the `externally-managed-environment` wall the setup guide mentions). Use pipx instead: `sudo apt install -y pipx && pipx install "yt-dlp[default]"`, then open a new terminal. **Confirm with the user before running this one, because it starts with `sudo` and will ask for their password.** *(The user-space pip line above already asks for confirmation; this is the command that needs it more.)* Same commands from there on.
 
+**On native Windows**, `python3` is often Windows' Store placeholder, not Python; the guide's install makes `python`. Install with `python -m pip install -U "yt-dlp[default]"` (its `Scripts` folder is already on the PATH), and run the helper scripts in this skill as `python Core/skills/add/...` wherever this file says `python3`. If `python` itself isn't found, Python was installed while the app was open: fully quit and reopen it.
+
 **If a pull fails later, update first, then retry** (`python3 -m pip install -U "yt-dlp[default]"`, or `pipx upgrade yt-dlp` on Ubuntu). YouTube changes every few weeks, and `yt-dlp -U` refuses on a pip install.
 
 **Run all three, every time**, from a scratch folder (the subtitle files land as files; don't litter the library):

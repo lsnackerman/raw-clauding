@@ -16,7 +16,7 @@ This is what keeps your system tool-agnostic: switch tools tomorrow and your thi
 
 ## How symlinks stay in sync
 
-**Automated, via a hook.** The `ensure-symlinks.sh` script runs on SessionStart and after every Write/Edit. When you add a new skill or rule under `Core/`, it gets a symlink into `.claude/` automatically, with no manual step. (It also creates the System Compass and Auto-Memory links on first run.) See `Core/mechanics/hooks.md` for how it's wired.
+**Automated, via a hook.** The `ensure-symlinks.sh` script runs on SessionStart and after every Write/Edit. When you add a new skill or rule under `Core/`, it gets a symlink into `.claude/` automatically, with no manual step. (It also creates the System Compass and Auto-Memory links on first run.) See `Core/mechanics/hooks.md` for how it's wired. On native Windows it makes junctions rather than symlinks, laid out a little differently: `Core/mechanics/setup-windows.md` § How native Windows wires itself.
 
 **Manual** (for one-off symlinks, or if you're on a system without the hook):
 
@@ -74,6 +74,39 @@ So the direction of the link matters:
 | inside the synced folder → elsewhere in the synced folder | your system → a sibling `ARCHIVE-OS/` | don't: this is the case that fails (nothing recreates it on the other device) |
 
 Concretely: `Core/mechanics/archiving.md` puts `ARCHIVE-OS` beside your system as a peer folder, and linking it into your system is tempting. If both live in iCloud, don't; refer to the archive by its own path instead.
+
+---
+
+## Deleting a link
+
+A link is a pointer, so deleting it is safe. What isn't safe is a command that goes *through* it to the files inside. Measured on Linux symlinks (GNU coreutils 9.7), Windows 11 junctions (Git Bash, `cmd`, PowerShell 5.1) and Python 3.12, with a throwaway folder each time:
+
+| Command                            | Where                       | What it does                                     |
+| ---------------------------------- | --------------------------- | ------------------------------------------------ |
+| `rm link`                          | Bash (Linux, WSL, Git Bash) | removes the link                                 |
+| `rm link/`                         | Bash                        | refuses; deletes nothing                         |
+| `rm -rf link`                      | Bash                        | removes the link                                 |
+| `rm -rf link/`, `rm -rf link/*`    | Bash                        | **empties the real folder**; the link stays      |
+| `find link/ -delete`               | Bash                        | **empties the real folder**                      |
+| `rmdir link`, `rmdir link\`        | `cmd`                       | removes the link                                 |
+| `rmdir /s /q link`                 | `cmd`                       | removes the link                                 |
+| `rmdir /s /q link\`                | `cmd`                       | **empties the real folder** and removes the link |
+| `del /s /q link`                   | `cmd`                       | **empties the real folder**                      |
+| `Remove-Item link -Recurse`        | PowerShell 5.1              | removes the link                                 |
+| `Remove-Item link\* -Recurse`      | PowerShell 5.1              | **empties the real folder**                      |
+| `rmdir /s link`, `rm -rf link`     | PowerShell 5.1              | error (both are `Remove-Item`); deletes nothing  |
+| `shutil.rmtree("link")`            | Python 3.12                 | refuses; deletes nothing                         |
+| `shutil.rmtree("link/")`           | Python 3.12, Linux          | **empties the real folder**                      |
+| delete the folder holding the link | any of the above            | removes the link only                            |
+
+The pattern: a path that continues past the link (`link/`, `link\`, `link/*`) acts on the real files, and `del /s` does so even when given the bare link. A delete that can't recurse (`rm`, `rmdir` without `/s`) can only remove the link. `[ -L path ]` can't tell you whether you're about to go through: it is false for `link/`, and false for any path below a link.
+
+Two consequences that aren't about the command:
+
+- **Deleting all of `.claude/` keeps your files but takes `.claude/settings.local.json` with it.** That file holds the hook that remakes the links, and any permissions you approved. Nothing remakes the links at the next session start; run `bash Core/scripts/ensure-symlinks.sh --check` yourself.
+- **If `Core/auto-memory`'s contents are deleted, the next session start writes the starter `MEMORY.md` into the empty folder and says nothing.**
+
+Not measured: macOS (BSD `rm` and `find`), PowerShell 7, clicks in File Explorer (the shell's delete call was measured in its place: deleting a junction, to the Recycle Bin or permanently, took only the link), and emptying a Recycle Bin that holds a junction.
 
 ---
 
