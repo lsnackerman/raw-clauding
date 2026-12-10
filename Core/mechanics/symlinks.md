@@ -79,15 +79,19 @@ Concretely: `Core/mechanics/archiving.md` puts `ARCHIVE-OS` beside your system a
 
 ## Deleting a link
 
-A link is a pointer, so deleting it is safe. What isn't safe is a command that goes *through* it to the files inside. Measured on Linux symlinks (GNU coreutils 9.7), Windows 11 junctions (Git Bash, `cmd`, PowerShell 5.1) and Python 3.12, with a throwaway folder each time:
+A link is a pointer, so deleting it is safe. What isn't safe is a command that goes *through* it to the files inside. Measured on Linux symlinks (GNU coreutils 9.7), macOS symlinks (macOS 27, BSD `rm` and `find`), Windows 11 junctions (Git Bash, `cmd`, PowerShell 5.1) and Python 3.12, with a throwaway folder each time:
 
 | Command                            | Where                       | What it does                                     |
 | ---------------------------------- | --------------------------- | ------------------------------------------------ |
 | `rm link`                          | Bash (Linux, WSL, Git Bash) | removes the link                                 |
 | `rm link/`                         | Bash                        | refuses; deletes nothing                         |
 | `rm -rf link`                      | Bash                        | removes the link                                 |
-| `rm -rf link/`, `rm -rf link/*`    | Bash                        | **empties the real folder**; the link stays      |
-| `find link/ -delete`               | Bash                        | **empties the real folder**                      |
+| `rm -rf link/`, `rm -rf link/*`    | Bash, except macOS          | **empties the real folder**; the link stays      |
+| `find link/ -delete`               | Bash, except macOS          | **empties the real folder**                      |
+| `rm -r link/`, `rm -rf link/`      | Bash on macOS               | **deletes the real folder itself**; the link stays, pointing at nothing |
+| `find link/ -delete`               | Bash on macOS               | **deletes the real folder itself**               |
+| `find -H link -delete`             | Bash on macOS               | **empties the real folder**                      |
+| `rsync -a --delete empty/ link/`   | Bash on macOS               | **empties the real folder**                      |
 | `rmdir link`, `rmdir link\`        | `cmd`                       | removes the link                                 |
 | `rmdir /s /q link`                 | `cmd`                       | removes the link                                 |
 | `rmdir /s /q link\`                | `cmd`                       | **empties the real folder** and removes the link |
@@ -99,14 +103,16 @@ A link is a pointer, so deleting it is safe. What isn't safe is a command that g
 | `shutil.rmtree("link/")`           | Python 3.12, Linux          | **empties the real folder**                      |
 | delete the folder holding the link | any of the above            | removes the link only                            |
 
-The pattern: a path that continues past the link (`link/`, `link\`, `link/*`) acts on the real files, and `del /s` does so even when given the bare link. A delete that can't recurse (`rm`, `rmdir` without `/s`) can only remove the link. `[ -L path ]` can't tell you whether you're about to go through: it is false for `link/`, and false for any path below a link.
+**macOS differs from Linux on two rows:** where Linux empties the real folder and leaves it in place, `rm -rf link/` and `find link/ -delete` on a Mac remove the folder itself, and `shutil.rmtree("link/")` does the same. The other Bash and Python rows above (`rm link`, `rm link/`, `rm -rf link`, `shutil.rmtree("link")`) behave the same on a Mac.
+
+The pattern: a path that continues past the link (`link/`, `link\`, `link/*`) acts on the real files, and `del /s` does so even when given the bare link. So does a recursive delete or sync told to follow links or aimed at `link/` (`find -H link -delete`, `rsync --delete … link/`). A delete that can't recurse (`rm`, `rmdir` without `/s`) can only remove the link. `[ -L path ]` can't tell you whether you're about to go through: it is false for `link/`, and false for any path below a link.
 
 Two consequences that aren't about the command:
 
 - **Deleting all of `.claude/` keeps your files but takes `.claude/settings.local.json` with it.** That file holds the hook that remakes the links, and any permissions you approved. Nothing remakes the links at the next session start; run `bash Core/scripts/ensure-symlinks.sh --check` yourself.
 - **If `Core/auto-memory`'s contents are deleted, the next session start writes the starter `MEMORY.md` into the empty folder and says nothing.**
 
-Not measured: macOS (BSD `rm` and `find`), PowerShell 7, clicks in File Explorer (the shell's delete call was measured in its place: deleting a junction, to the Recycle Bin or permanently, took only the link), and emptying a Recycle Bin that holds a junction.
+Not measured: on macOS, `rm -rf link/*` and the Finder; PowerShell 7, clicks in File Explorer (the shell's delete call was measured in its place: deleting a junction, to the Recycle Bin or permanently, took only the link), and emptying a Recycle Bin that holds a junction.
 
 ---
 
