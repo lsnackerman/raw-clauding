@@ -41,7 +41,8 @@ def url_escape(rel):
 
 PERSON_ROLES = {"actor","voice-actor","director","writer","creator","composer","cinematographer",
     "editor","animator","artist","author","translator","illustrator","producer","songwriter",
-    "guitarist","bassist","drummer","keyboardist","vocalist","engineer","mc","dj","musician"}
+    "guitarist","bassist","drummer","keyboardist","vocalist","engineer","mc","dj","musician",
+    "casting-director"}
 ORG_ROLES = {"studio","production-company","distributor","network","label","streamer","publisher","imprint"}
 
 # group header (bolded) -> ("person"|"org", default role vocab)
@@ -74,6 +75,7 @@ def role_vocab(group_default, suffix, kind="person"):
         ("director of photography", "cinematographer"),
         ("cinematograph", "cinematographer"),
         ("showrunner", "producer"),
+        ("casting", "casting-director"),
         ("director", "director"),
         ("screenplay", "writer"),
         ("co-writer", "writer"),
@@ -120,6 +122,12 @@ def role_vocab(group_default, suffix, kind="person"):
     # "songwriter" contains "writer" — don't tag a musician as a (screen)writer
     if "songwriter" in s and "screenplay" not in s and "co-writer" not in s:
         roles = [r for r in roles if r != "writer"]
+    # "casting director" / "director of photography" contain "director", but neither directed the film
+    if ("casting" in s or "director of photography" in s) and "film director" not in s and "directed" not in s:
+        roles = [r for r in roles if r != "director"]
+    # "production designer" contains "production" — that's design, not producing
+    if "production design" in s and "producer" not in s:
+        roles = [r for r in roles if r != "producer"]
     # a person can't hold an org role (and vice versa) — filter by entity kind
     allowed = PERSON_ROLES if kind == "person" else ORG_ROLES
     roles = [r for r in roles if r in allowed]

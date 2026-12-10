@@ -280,6 +280,11 @@ def _extract_claude_code(data, messages):
     """Extract from Claude Code JSONL format (uses 'type' field)."""
     # User messages
     if data.get('type') == 'user' and not data.get('isMeta'):
+        # The summary written at a context compaction is a user entry, but neither
+        # voice wrote it. Mark where it happened instead of quoting it as the person.
+        if data.get('isCompactSummary'):
+            messages.append(('assistant', '*(context compacted here)*'))
+            return
         content = data.get('message', {}).get('content', '')
 
         if isinstance(content, list):
@@ -293,8 +298,21 @@ def _extract_claude_code(data, messages):
         else:
             text_content = content
 
-        # Slash commands and their output: skip the whole entry.
-        if '<command-name>' in text_content or '<local-command' in text_content:
+        # A slash command the person typed (/pickup, /wrap ...) is their turn: keep it as
+        # "/name args". The skill's own instructions arrive as a separate isMeta entry,
+        # skipped above.
+        command = re.search(r'<command-name>\s*(.*?)\s*</command-name>', text_content, re.DOTALL)
+        if command:
+            args = re.search(r'<command-args>\s*(.*?)\s*</command-args>', text_content, re.DOTALL)
+            typed = command.group(1) + (' ' + args.group(1) if args and args.group(1) else '')
+            messages.append(('user', typed.strip()))
+            if _is_human(data.get('origin')):
+                HUMAN['sent'] += 1
+                HUMAN['kept'] += 1
+            return
+
+        # Local-command output and its caveat: harness chatter, skip the whole entry.
+        if '<local-command' in text_content:
             return
         human = _is_human(data.get('origin'))
         if human:
