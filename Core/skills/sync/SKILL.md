@@ -28,7 +28,7 @@ Not for: full session end (that's `/wrap`). `/sync` is the LOG-refresh step, iso
 
 1. Run `Core/skills/sync/sync-session.sh` via Bash.
 2. **Sanity-check the first LOG line matches this conversation's opening turn** (tail or head the target file). `/sync` trusts the YAML `session_id`; if the YAML was written wrong upstream (e.g., during `/wrap` with parallel sessions active), the script will faithfully extract the wrong conversation. The first-line check is the 2-second catch. If they don't match, see § Verify before extracting below for the recovery path.
-3. Report line-count delta so the human can see the update landed.
+3. Report line-count delta so the human can see the update landed. **Read stderr for two lines:** `Followed the fork chain: A -> B` (the app forked this window into a new transcript and the LOG now holds both; its first line should be the first message of the window) and a `⚠️ ... still carries its own LOG ... --stub` notice (an earlier transcript's session file now duplicates this one; the notice gives the command that turns it into a pointer). Both are explained in `edge-cases.md` § Forked transcripts.
 4. If anything surfaced worth routing (patterns, threads, decisions from what was just captured), flag it, but don't force it. The action is the sync, not the reflection.
 
 The heavy lifting is in the script (which auto-detects the session file and reads the `session_id` from YAML to stay correct across parallel Claude Code sessions). The script is reliable; what's not always reliable is the YAML it reads, so the check is at the boundary.
@@ -81,6 +81,12 @@ AI's next response, verbatim.
 **No echo**: Don't restate the human's words before responding. Their words appear once, in their voice.
 
 Tool calls are interleaved in order as `[tools: Write path]` / `[tools: Grep 'pattern']`, the doing alongside the thinking. Note what that does **not** include: the *contents* of a file written to an ephemeral path (the session scratchpad, `/tmp/`) are never captured, so a reusable artifact left there is unrecoverable once the session ends and the transcript ages out (Claude Code keeps session JSONLs for 30 days by default, the `cleanupPeriodDays` setting). **The fix is upstream, not here** (`Core/rules/persist-before-pause.md` § the scratchpad is not "disk"): route reusable artifacts to a durable path in the system.
+
+**The human's turns: what's kept and what isn't.** A slash command they typed is kept as their turn (`/pickup the task doc`), built-in ones like `/model` included; a command's local output is skipped. Notes the app adds to a turn (`<system-reminder>`, `<side-sessions-event>`, `<ci-monitor-event>`) are stripped, and the words beside them are kept. A `<task-notification>` entry is an agent's result arriving, and it stays. A message sent while the AI is mid-turn lands where it arrived, marked `*(sent mid-turn)*`.
+
+**What neither of you said is labelled.** The summary the app writes at a compaction sits under its own heading, `### ⟲ Context compacted here: summary N of M`, quoted and marked as the app's words. A note the app leaves when its safety classifier stops a reply is kept as `*(app note)*`. Where the app forked the conversation into a new transcript, the seam gets `### ⑂ Transcript forked here` (`edge-cases.md` § Forked transcripts).
+
+**Every sync ends with a count: `Your messages: X of Y in the LOG`.** `Y` comes from the app's own marker on the human's entries, read apart from the text filter; `X` is what reached the LOG. A mismatch adds a ⚠️ line under it. Read it: it's the check that the extractor didn't drop someone's words behind a clean `Refreshed LOG`. It stays silent on transcripts with no markers (older ones, Cursor).
 
 ---
 
@@ -193,7 +199,7 @@ If the first human message doesn't match this conversation, you have the wrong f
 
 ### When auto-detect picks the wrong session file (multi-session situation)
 
-Different shape from the wrong-YAML case. `sync-session.sh` picks in two stages: first the **source** JSONL (`$CLAUDE_CODE_SESSION_ID` when the harness provides it, otherwise the most-recently-modified JSONL in your project's folder), then the **destination** session file whose YAML `session_id` matches it. Only when no file matches does it fall back to today's most-recent dated file, and it says so (`⚠ Auto-detect: no session_id match — fell back…`). The failure to watch for is a wrong *source* pick under concurrency: with two sessions open and no env var, recency can choose the other session, sync it correctly into its own file, and report success while yours stays stale. Symptom: the "Target:" line in the script output names a file other than the one you expect, or the fallback lands on a file whose `session_id` names a JSONL that isn't in the project folder (a file created by Cursor, or a shell stubbed by hand). The common way to end up here: a Cursor session created today plus a Claude Code session continuing from yesterday.
+Different shape from the wrong-YAML case. `sync-session.sh` picks in two stages: first the **source** JSONL (`$CLAUDE_CODE_SESSION_ID` when the harness provides it, otherwise the most-recently-modified JSONL in your project's folder), then the **destination** session file whose YAML `session_id` matches it. If no file carries that id, it asks whether this transcript continues an earlier one the app forked, and uses that window's file. Only when that finds nothing does it fall back to today's most-recent dated file, and it says so (`⚠ Auto-detect: no session_id match — fell back…`). The failure to watch for is a wrong *source* pick under concurrency: with two sessions open and no env var, recency can choose the other session, sync it correctly into its own file, and report success while yours stays stale. Symptom: the "Target:" line in the script output names a file other than the one you expect, or the fallback lands on a file whose `session_id` names a JSONL that isn't in the project folder (a file created by Cursor, or a shell stubbed by hand). The common way to end up here: a Cursor session created today plus a Claude Code session continuing from yesterday.
 
 **Fix**: bypass auto-detect by passing the explicit target file path as the wrapper's first argument:
 
@@ -227,7 +233,14 @@ python3 Core/skills/sync/extract-session.py                       # stdout
 python3 Core/skills/sync/extract-session.py SESSION_ID            # specific session
 python3 Core/skills/sync/extract-session.py /path/to/file.jsonl   # specific JSONL
 python3 Core/skills/sync/extract-session.py session-file.md       # idempotent .md write
+
+# Forked windows (edge-cases.md § Forked transcripts)
+python3 Core/skills/sync/extract-session.py --ancestors SESSION_ID       # earlier transcripts of this window, nearest first
+python3 Core/skills/sync/extract-session.py --forks                      # every fork in the project, and what it resolves to
+python3 Core/skills/sync/extract-session.py --stub OLD.md --into NEW.md  # make an earlier transcript's file a pointer
 ```
+
+Every sync form above follows a forked transcript's chain by itself; nothing extra to pass.
 
 **Shell wrapper**: `Core/skills/sync/sync-session.sh` handles YAML `session_id` parsing and finds the current session file. This is what `/sync` invokes.
 
@@ -270,7 +283,7 @@ Update the relevant task doc's SESSION INDEX so `/pickup` can find the session l
 
 ## What is a "session"?
 
-One JSONL = one session file, with numbered phases inside (LOG, LOG — Session 2, LOG — Session 3) when compaction or context-limit boundaries cross.
+One JSONL = one session file. A compaction shows inside its one LOG as a `### ⟲ Context compacted here` heading. One exception makes the unit the *window*: when the desktop app forks a conversation into a new transcript, the chain is still one session file, with the newest transcript's id in `session_id:` and the earlier ones in `continues:` (`edge-cases.md` § Forked transcripts).
 
 The philosophical question is interesting: compaction resets the thinking context. Post-compaction AI is a fresh instance with a summary, not the same thread. Are these the same session or different ones? The practical answer (same JSONL = same file) works. But the experiential answer is murkier — each phase has a different AI with different firsthand memory. **The record is continuous; the thinking isn't.**
 
@@ -278,7 +291,7 @@ The philosophical question is interesting: compaction resets the thinking contex
 
 ## Deeper reference
 
-For edge cases where `/sync` isn't enough: **`edge-cases.md`** — compaction boundaries, context-limit hits, hard-kill recovery, Cursor sessions, assembly verification.
+For edge cases where `/sync` isn't enough: **`edge-cases.md`** — compaction boundaries, forked transcripts, context-limit hits, hard-kill recovery, Cursor sessions, assembly verification.
 
 ---
 

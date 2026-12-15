@@ -29,6 +29,8 @@ Before the wrap machinery starts, figure out which session file you're working w
 
 **Compute the session file path**: `Core/sessions/{date}-{short-hash}.md`. The short hash is the first segment of the session UUID (e.g. `02701400-ba8e-426a-...` → `02701400`).
 
+**Did the app fork this window into a new transcript?** Then your id may be new while the window's session file already exists under an earlier id, and a second file would split one window in two. Before creating a file, run `python3 Core/skills/sync/extract-session.py --ancestors <your-session-id>`. If it prints ids, take them in the order printed and check whether `Core/sessions/` has a file named for one of them (`*-{first segment}.md`), skipping any file whose YAML has `continued_in:`. If one exists, that file is this window's: use its path everywhere below and `/sync` into it instead of creating a new one (the extractor moves its `session_id` forward and folds the chain into one LOG). In Step 4, add this wrap's RECAP above that file's `## LOG` and leave what is already there. Empty output means a plain session, or a fork it won't follow. More: `Core/skills/sync/edge-cases.md` § Forked transcripts.
+
 Hold this path in mind — every write below that points at the session uses it. Step 4 creates the file there.
 
 ### 0. Surface + compound (AI goes first)

@@ -28,6 +28,22 @@ one, and a refresh would then replace your LOG with another conversation.
 (Learned 2026-04-18 — refresh silently wiped our session's LOG by picking a
 newer parallel session; recovered with explicit session ID, then added YAML parse.)
 
+Forked transcripts: when the desktop app forks a conversation it starts a NEW transcript
+(new session id) seeded with copies of the old one's rows, same row `uuid`s. One app window
+then spans two or more transcripts. This script follows that chain from the newest one: it
+finds the older transcript that holds the newest one's last copied row, adds the old rows
+the new one lacks (before the copy, and the old transcript's own ending after it), drops
+duplicates by uuid, and marks the seam. The parent is the youngest older transcript holding
+that row, provided it had ended when the new one began (a still-live branch is not followed,
+and it says so). The file's YAML records the chain (`continues: [oldest, ..., nearest]`,
+with `session_id` the newest). Design and the cases behind it:
+Core/skills/sync/edge-cases.md § Forked transcripts.
+
+    python extract-session.py --ancestors ID_OR_JSONL   # older transcripts, nearest first
+    python extract-session.py --forks                   # every fork in this project, and its parent
+    python extract-session.py --stub OLD.md --into NEW.md  # make OLD.md a pointer to NEW.md
+    ... --allow-shorter-chain   # replace a LOG even though a recorded ancestor can't be found now
+
 Prefer the positional .md arg. The output is the WHOLE session every time, so
 never append it (`>>`) to a file that already has a LOG; that duplicates the
 conversation. DO NOT pipe through
@@ -52,12 +68,12 @@ Format:
 """
 
 import json
+import mmap
 import os
 import re
 import sys
 from pathlib import Path
 from datetime import datetime
-
 
 def find_project_sessions_dir():
     """Find the sessions directory for the current project.
@@ -231,14 +247,9 @@ def strip_system_tags(text):
     return text.strip()
 
 
-def extract_messages(session_file):
-    """Extract user and assistant messages from session file.
-
-    Handles both Claude Code and Cursor JSONL formats.
-    """
-    messages = []
-    detected_format = None
-
+def read_rows(session_file):
+    """Every parseable JSON object in a transcript, in file order."""
+    rows = []
     # Explicit UTF-8 everywhere: Windows Python's default is cp1252, which fails on the
     # first em dash or emoji in a transcript.
     with open(session_file, 'r', encoding='utf-8') as f:
@@ -247,17 +258,30 @@ def extract_messages(session_file):
                 data = json.loads(line)
             except json.JSONDecodeError:
                 continue
+            if isinstance(data, dict):
+                rows.append(data)
+    return rows
 
-            # Detect format from first parseable line
-            if detected_format is None:
-                detected_format = detect_format(data)
-                if detected_format == 'unknown':
-                    continue
 
-            if detected_format == 'claude-code':
-                _extract_claude_code(data, messages)
-            elif detected_format == 'cursor':
-                _extract_cursor(data, messages)
+def extract_messages(rows):
+    """Extract user and assistant messages from transcript rows.
+
+    Handles both Claude Code and Cursor JSONL formats.
+    """
+    messages = []
+    detected_format = None
+
+    for data in rows:
+        # Detect format from first parseable line
+        if detected_format is None:
+            detected_format = detect_format(data)
+            if detected_format == 'unknown':
+                continue
+
+        if detected_format == 'claude-code':
+            _extract_claude_code(data, messages)
+        elif detected_format == 'cursor':
+            _extract_cursor(data, messages)
 
     if detected_format:
         print(f"Detected format: {detected_format}", file=sys.stderr)
@@ -278,13 +302,32 @@ def _is_human(origin):
 
 def _extract_claude_code(data, messages):
     """Extract from Claude Code JSONL format (uses 'type' field)."""
+    # Not a transcript row: the seam merge_rows() leaves where one transcript hands over to the next.
+    if data.get('type') == '_fork':
+        messages.append(('fork', (data.get('parent'), data.get('child'))))
+        return
+    # The app writes a context summary at each compaction (`isCompactSummary`, no origin).
+    # It arrives as a user row but nobody said it, so it gets its own role and a label in
+    # format_as_log. It returns before the tag-stripping below, which would mangle a
+    # summary that quotes a <system-reminder> or a slash command.
+    if data.get('type') == 'user' and data.get('isCompactSummary'):
+        content = data.get('message', {}).get('content', '')
+        if isinstance(content, list):
+            content = ' '.join(c.get('text', '') for c in content if isinstance(c, dict))
+        if isinstance(content, str) and content.strip():
+            messages.append(('compaction', content.strip()))
+        return
+    # A reply the app's safety classifier stopped leaves a note (isMeta, plus
+    # `refusedMessageId`). The isMeta filter below would drop it, and it is the one record
+    # of why a conversation changed direction, so keep it, labeled. Other isMeta rows
+    # stay dropped.
+    if data.get('type') == 'user' and data.get('isMeta') and data.get('refusedMessageId'):
+        content = data.get('message', {}).get('content', '')
+        if isinstance(content, str) and content.strip():
+            messages.append(('note', content.strip()))
+        return
     # User messages
     if data.get('type') == 'user' and not data.get('isMeta'):
-        # The summary written at a context compaction is a user entry, but neither
-        # voice wrote it. Mark where it happened instead of quoting it as the person.
-        if data.get('isCompactSummary'):
-            messages.append(('assistant', '*(context compacted here)*'))
-            return
         content = data.get('message', {}).get('content', '')
 
         if isinstance(content, list):
@@ -425,11 +468,32 @@ def format_as_log(messages, session_id=None):
     # No ## LOG header — session shell provides structure, script provides content
     # Leading blank line so the content sits cleanly under its ## LOG header
     output.append("")
+    total_summaries = sum(1 for role, _ in messages if role == 'compaction')
+    summary_n = 0
     for role, text in messages:
         if role == 'user':
             lines = text.split('\n')
             quoted = '\n> '.join(lines)
             output.append(f"> {quoted}")
+        elif role == 'compaction':
+            # A heading, so a reader scanning the file (or Obsidian's outline) can see
+            # where the context was reset; quoted, so it reads as someone else's words.
+            summary_n += 1
+            quoted = '\n> '.join(text.split('\n'))
+            output.append(f"### ⟲ Context compacted here: summary {summary_n} of {total_summaries}")
+            output.append("")
+            output.append("*The quoted text below is the summary the app wrote, not something either of us said.*")
+            output.append("")
+            output.append(f"> {quoted}")
+        elif role == 'fork':
+            old, new = text
+            output.append(f"### ⑂ Transcript forked here: `{old}` continues as `{new}`")
+            output.append("")
+            output.append("*The app started a new transcript at this point and copied the earlier turns into it, "
+                          "so they appear once, above. Anything just above this heading, after the last copied turn, "
+                          "is the old transcript's own ending.*")
+        elif role == 'note':
+            output.append(f"*(app note)* {text}")
         else:
             output.append(text)
         output.append("")
@@ -481,6 +545,249 @@ def with_session_id(text, session_id):
     return f"---\nsession_id: {session_id}\n---\n\n" + text
 
 
+def yaml_value(text, key):
+    """A single-line YAML value from the frontmatter, or None."""
+    m = re.match(r'^---\s*\n(.*?)\n---\s*\n', text, re.DOTALL)
+    if not m:
+        return None
+    k = re.search(rf'^{re.escape(key)}:[ \t]*(.*?)[ \t]*$', m.group(1), re.MULTILINE)
+    return k.group(1) if k else None
+
+
+def yaml_list(text, key):
+    """An inline list value ([a, b]) as a Python list."""
+    raw = yaml_value(text, key) or ''
+    return [x.strip().strip('"\'') for x in raw.strip().strip('[]').split(',') if x.strip().strip('"\'')]
+
+
+def set_yaml_line(text, key, value):
+    """Set `key: value` in the frontmatter (replace the line, else add it under session_id)."""
+    m = re.match(r'^(---\s*\n)(.*?)(\n---\s*\n)', text, re.DOTALL)
+    if not m:
+        return f"---\n{key}: {value}\n---\n\n" + text
+    head, body, tail = m.groups()
+    line = f"{key}: {value}"
+    pat = re.compile(rf'^{re.escape(key)}:.*$', re.MULTILINE)
+    if pat.search(body):
+        body = pat.sub(lambda _m: line, body, count=1)
+    else:
+        sm = re.search(r'^session_id:.*$', body, re.MULTILINE)
+        body = body[:sm.end()] + '\n' + line + body[sm.end():] if sm else line + '\n' + body
+    return head + body + tail + text[m.end():]
+
+
+def drop_yaml_line(text, key):
+    m = re.match(r'^(---\s*\n)(.*?)(\n---\s*\n)', text, re.DOTALL)
+    if not m:
+        return text
+    head, body, tail = m.groups()
+    body = re.sub(rf'^{re.escape(key)}:.*\n?', '', body, flags=re.MULTILINE).rstrip('\n')
+    return head + body + tail + text[m.end():]
+
+
+# ---- Forked transcripts -------------------------------------------------------------------
+# The app forks a conversation by writing a new transcript seeded with copies of the old one's
+# rows (same `uuid`, `sessionId` rewritten). Older versions of the app name the parent nowhere
+# (newer ones add a `derived-from` header row, which this does not read), so the link is found
+# by content. Three signals carry it, none of them a guess:
+#   1. a forked transcript's first row with a uuid is OLDER than the transcript itself (a copy).
+#      Not "opens with header rows": most ordinary transcripts open with one too (`mode`...);
+#   2. older transcripts in the same folder hold that row and the child's LAST copied row;
+#   3. the parent is the youngest of them, and it had ENDED (its last timestamp) before the child
+#      began. One still being written to is a live branch; we follow none rather than stitch its
+#      ongoing life in front of the child.
+# "Older" is the age of each file's first timestamped row (its own birth), which is what keeps a
+# root from ever following its own child. A run of rewinds to one fork point (the app's retries
+# after a refused reply) is a chain, each attempt the parent of the next.
+
+def row_uuids(rows):
+    return {r['uuid'] for r in rows if r.get('uuid')}
+
+
+def parse_ts(s):
+    try:
+        return datetime.fromisoformat(s.replace('Z', '+00:00'))
+    except (ValueError, AttributeError):
+        return None
+
+
+def birth_of(rows):
+    """When the transcript itself began: its first timestamped row (a copied row's timestamp is
+    the original's, but a fork's first timestamped row is its own first queue-operation)."""
+    for r in rows:
+        t = parse_ts(r.get('timestamp'))
+        if t:
+            return t
+    return None
+
+
+def looks_seeded(rows):
+    """Cheap gate, so ordinary sessions never pay for the scan: does this transcript open on
+    rows that existed before it did?"""
+    first = next((r for r in rows if r.get('uuid')), None)
+    if first is None:
+        return False
+    born, copied = birth_of(rows), parse_ts(first.get('timestamp'))
+    return bool(born and copied and (born - copied).total_seconds() > 2)
+
+
+def _file_has(path, needle):
+    try:
+        with open(path, 'rb') as f:
+            if os.fstat(f.fileno()).st_size == 0:
+                return False
+            with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+                return mm.find(needle) >= 0
+    except (OSError, ValueError):
+        return False
+
+
+def find_parent(path, rows):
+    """-> ((parent_path, parent_rows), last_copied_uuid, note). Parent is None when the
+    transcript isn't a fork, or when which transcript it forked from isn't knowable (the note
+    then says why, for stderr)."""
+    if not looks_seeded(rows):
+        return None, None, None
+    key = next(r['uuid'] for r in rows if r.get('uuid'))
+    needle = key.encode()
+    mine, born = Path(path).resolve(), birth_of(rows)
+    found = []   # every other transcript, any age, that holds the row
+    for other in sorted(Path(path).parent.glob('*.jsonl')):
+        if other.resolve() == mine or not _file_has(other, needle):
+            continue
+        orows = read_rows(other)
+        uu = row_uuids(orows)
+        if key in uu:
+            found.append((other, orows, uu, birth_of(orows)))
+    cands = [f for f in found if f[3] and born and f[3] < born]
+    if not cands:
+        return None, None, ("This transcript opens on rows copied from an older one, but no older transcript "
+                            "holding them is in the folder (cleaned up?). Extracting it alone.")
+    held = set().union(*[c[2] for c in cands])
+    last = [r['uuid'] for r in rows if r.get('uuid') in held][-1]
+    # The parent is the YOUNGEST older transcript holding the last copied row. When the app rewinds
+    # the same fork point again and again (each retry after a refused reply), every attempt holds
+    # the same copied rows, and the app's own record chains them one after another, each child's
+    # parent the previous attempt, not the root. Youngest-older reproduced every edge in the
+    # desktop app's own record of ten real forks. (The extractor does not read that record:
+    # it is desktop-only and undocumented.)
+    holders = [c for c in cands if last in c[2]]
+    parent = max(holders, key=lambda c: c[3])
+    # ...but only if it had ended when this one began. A parent still being written to is a live
+    # branch, and stitching its ongoing life in front of the child would invent an order.
+    stamps = [r['timestamp'] for r in parent[1] if isinstance(r.get('timestamp'), str)]
+    ended = parse_ts(max(stamps)) if stamps else None
+    if ended is None or born is None or ended >= born:
+        return None, None, (f"Concurrent fork: {parent[0].stem[:8]} was still active when this transcript began, "
+                            f"so it is a live branch rather than a hand-over. Following none; extracting it alone.")
+    return (parent[0], parent[1]), last, None
+
+
+def merge_rows(parent_rows, rows, parent_id, child_id, last):
+    """The child's rows with the parent's missing history added, in the order it was lived:
+    parent rows before the copy, the copy (in the child's order, which the app re-links around a
+    compaction), the parent's own ending, a seam marker, then the child's own rows."""
+    mine = row_uuids(rows)
+    shared = [i for i, r in enumerate(parent_rows) if r.get('uuid') in mine]
+    first_s, last_s = shared[0], shared[-1]
+    after, anchor = {}, None
+    for r in parent_rows[first_s:last_s + 1]:
+        u = r.get('uuid')
+        if u in mine:
+            anchor = u
+        elif u or r.get('type') == '_fork':
+            after.setdefault(anchor, []).append(r)   # parent-only row inside the copied stretch
+    out = list(parent_rows[:first_s])
+    for r in rows:
+        out.append(r)
+        u = r.get('uuid')
+        if u in after:
+            out.extend(after[u])
+        if u == last:
+            out.extend(parent_rows[last_s + 1:])
+            out.append({'type': '_fork', 'parent': parent_id, 'child': child_id})
+    return out
+
+
+def load_chain(path, rows=None, seen=frozenset(), depth=0):
+    """-> (rows, ancestor_ids oldest first, notes). Follows the chain up as far as it is
+    unambiguous."""
+    rows = rows if rows is not None else read_rows(path)
+    parent, last, note = find_parent(path, rows)
+    notes = [note] if note else []
+    if parent is None:
+        return rows, [], notes
+    ppath, prows = parent
+    if str(ppath.resolve()) in seen or depth > 12:
+        return rows, [], notes + ["Fork chain loops or runs too deep; extracting without it."]
+    prows, anc, pnotes = load_chain(ppath, prows, seen | {str(Path(path).resolve())}, depth + 1)
+    merged = merge_rows(prows, rows, ppath.stem, Path(path).stem, last)
+    return merged, anc + [ppath.stem], pnotes + notes
+
+
+def make_stub(old_md, new_md, force=False):
+    """Turn an ancestor's session file into a pointer at the file that now holds the whole LOG."""
+    old, new = Path(old_md), Path(new_md)
+    otext, ntext = old.read_text(encoding='utf-8'), new.read_text(encoding='utf-8')
+    oid, nid = yaml_session_id(otext), yaml_session_id(ntext)
+    if not oid or not nid or oid not in yaml_list(ntext, 'continues'):
+        print(f"Not stubbing {old_md}: its session_id ({oid}) isn't in {new_md}'s `continues` "
+              f"({yaml_list(ntext, 'continues')}). Sync the newer file first.")
+        sys.exit(1)
+    idx = find_log_header(otext)
+    # The old LOG is about to be replaced, so check the new file holds it: every line of the old
+    # LOG must be in the new one. (Compaction headings renumber across a chain, so they're exempt.)
+    # A mismatch is how an LOG from an older extractor version, or a hand edit, would be lost.
+    # Two checks, because they catch different losses: the old FILE's LOG (hand-written lines, or
+    # an older extractor's output) and the old TRANSCRIPT (a parent resumed after the new file
+    # was synced has rows no file holds yet; the old LOG predates them so it can't see them).
+    have = set(ntext.splitlines())
+    # Exempt too: the one-line marker an earlier version of this script wrote at a compaction.
+    skip = lambda ln: (not ln.strip() or ln in have or ln.startswith('### ⟲ Context compacted here')
+                       or ln.strip() == '*(context compacted here)*')
+    gone = {}
+    if idx is not None:
+        gone[f"{old_md}'s LOG"] = [ln for ln in otext[idx:].splitlines() if not skip(ln)]
+    sdir = find_project_sessions_dir()
+    tj = sdir / f"{oid}.jsonl" if sdir else None
+    if tj and tj.exists():
+        trows, _, _ = load_chain(tj)
+        gone[f"its transcript ({oid[:8]})"] = [ln for ln in format_as_log(extract_messages(trows)).splitlines()
+                                                if not skip(ln)]
+    for what, lines in gone.items():
+        if lines and not force:
+            print(f"Not stubbing {old_md}: {len(lines)} line(s) of {what} are not in {new_md}, e.g.:")
+            for ln in lines[:3]:
+                print(f"    {ln[:120]}")
+            print("Stubbing would lose them. Re-sync the newer file (if the transcript was resumed, its new rows "
+                  "are in no session file yet), or pass --force to stub anyway.")
+            sys.exit(1)
+    head = otext[:idx] if idx is not None else otext.rstrip('\n') + '\n\n## LOG\n'
+    head = set_yaml_line(head, 'continued_in', nid)
+    link = os.path.relpath(new, old.parent).replace(os.sep, '/')   # a markdown link needs forward slashes
+    old.write_text(head + (f"\n*The app forked this session into a new transcript, and the whole conversation now "
+                           f"lives in one LOG: [{new.name}]({link}). This file keeps what was written before the "
+                           f"fork (the YAML and RECAP above). /sync leaves it alone.*\n"), encoding='utf-8')
+    print(f"Stubbed {old_md} -> {new_md}")
+
+
+def ancestor_files_with_log(out_path, ancestors):
+    """Session files in the output's folder that belong to an ancestor and still carry a LOG."""
+    if not ancestors:   # an ordinary session: nothing beside it can be an ancestor's file
+        return []
+    found = []
+    for f in sorted(Path(out_path).parent.glob('*.md')):
+        if f.resolve() == Path(out_path).resolve():
+            continue
+        try:
+            t = f.read_text(encoding='utf-8')
+        except (OSError, UnicodeDecodeError):   # a stray file in another encoding isn't ours to judge
+            continue
+        if yaml_session_id(t) in ancestors and not yaml_value(t, 'continued_in') and find_log_header(t) is not None:
+            found.append(f)
+    return found
+
+
 def main():
     # A Windows console defaults to cp1252, and printing the LOG (or a ⚠️ warning)
     # would raise UnicodeEncodeError. Write UTF-8 regardless of the console.
@@ -488,13 +795,58 @@ def main():
         if hasattr(stream, 'reconfigure'):
             stream.reconfigure(encoding='utf-8', errors='replace')
 
+    argv = [a for a in sys.argv[1:] if a not in ('--allow-shorter-chain', '--force')]
+    allow_shorter = '--allow-shorter-chain' in sys.argv[1:]
+    force = '--force' in sys.argv[1:]
+
+    if argv[:1] == ['--stub']:
+        if len(argv) != 4 or argv[2] != '--into':
+            print("Usage: extract-session.py --stub OLD_SESSION.md --into NEW_SESSION.md [--force]")
+            sys.exit(1)
+        make_stub(argv[1], argv[3], force)
+        return
+    if argv[:1] == ['--forks']:
+        # The census: which transcripts in this project are forks, and what each resolves to.
+        # Rerun after an app update; the list should be the forks you expect.
+        sdir = find_project_sessions_dir()
+        if not sdir:
+            sys.exit(1)
+        total = forks = 0
+        for f in sorted(sdir.glob('*.jsonl')):
+            total += 1
+            rows = read_rows(f)
+            if not looks_seeded(rows):
+                continue
+            forks += 1
+            parent, _, note = find_parent(f, rows)
+            print(f"{f.stem}  <-  {parent[0].stem if parent else '(not followed)'}" + (f"\n    {note}" if note else ""))
+        print(f"{total} transcripts examined, {forks} look like forks")
+        return
+    if argv[:1] == ['--ancestors']:
+        if len(argv) != 2:
+            print("Usage: extract-session.py --ancestors SESSION_ID_OR_JSONL")
+            sys.exit(1)
+        if argv[1].endswith('.jsonl') and ('/' in argv[1] or os.path.sep in argv[1]):
+            target = Path(argv[1])
+        else:
+            sdir = find_project_sessions_dir()
+            target = sdir / f"{argv[1]}.jsonl" if sdir else None
+        if not target or not target.exists():
+            print(f"Session file not found: {target}", file=sys.stderr)
+            sys.exit(1)
+        _, anc, notes = load_chain(target)
+        for n in notes:
+            print(n, file=sys.stderr)
+        print('\n'.join(reversed(anc)))
+        return
+
     # Parse arguments
     session_id = None
     output_file = None
     session_file = None
 
-    if len(sys.argv) > 1:
-        arg = sys.argv[1]
+    if len(argv) > 0:
+        arg = argv[0]
         # Direct path to a .jsonl file (for context-limit continuations)
         # Either separator: on Windows, Git Bash hands over C:/... with forward slashes.
         if arg.endswith('.jsonl') and ('/' in arg or os.path.sep in arg):
@@ -508,23 +860,33 @@ def main():
             output_file = arg
         else:
             session_id = arg
-    if len(sys.argv) > 2:
-        output_file = sys.argv[2]
+    if len(argv) > 1:
+        output_file = argv[1]
 
     output_path = Path(output_file) if output_file else None
     existing = output_path.read_text(encoding='utf-8') if output_path and output_path.exists() else None
     recorded_id = yaml_session_id(existing) if existing is not None else None
 
+    # A file the app's fork left behind as a pointer is not a LOG to refresh. Exit nonzero: the
+    # one normal way to land here is a stubbed parent that was RESUMED, and its new rows then
+    # exist in no session file, so a quiet success would hide exactly that.
+    if existing is not None and yaml_value(existing, 'continued_in'):
+        print(f"{output_file} is a pointer: this session continues in {yaml_value(existing, 'continued_in')}. "
+              f"Sync that file instead. Nothing written. (If you were syncing the earlier transcript itself, it "
+              f"may have been resumed since the stub was made: its newer rows are in no session file.)",
+              file=sys.stderr)
+        sys.exit(1)
+
     # Which session. The file's own record beats any guess: "most recently
     # active" picks a DIFFERENT session whenever another one is newer, and a
     # refresh then silently replaces this file's LOG with the wrong conversation.
-    if session_id and recorded_id and session_id != recorded_id:
-        print(f"Note: the file's YAML says session {recorded_id}, but you passed "
-              f"{session_id}. Using the one you passed.", file=sys.stderr)
+    from_yaml = False
+    preloaded = None
     if session_file:
         session_id = session_file.stem
     elif not session_id and recorded_id:
         session_id = recorded_id
+        from_yaml = True
         print(f"Using session_id from output file YAML: {session_id}", file=sys.stderr)
 
     # If no direct path, find via project sessions directory
@@ -532,6 +894,16 @@ def main():
         sessions_dir = find_project_sessions_dir()
         if not sessions_dir:
             sys.exit(1)
+
+        # The YAML id beats the running session (above), so a file pinned to an earlier transcript
+        # of a window the app has since forked would keep re-extracting the old one. If the session
+        # we're running in continues the pinned one, move forward to it.
+        if from_yaml:
+            current = os.environ.get('CLAUDE_CODE_SESSION_ID', '').strip()
+            if current and current != session_id and (sessions_dir / f"{current}.jsonl").exists():
+                cur_chain = load_chain(sessions_dir / f"{current}.jsonl")
+                if session_id in cur_chain[1]:
+                    session_id, preloaded = current, cur_chain
 
         if not session_id:
             current = os.environ.get('CLAUDE_CODE_SESSION_ID', '').strip()
@@ -552,11 +924,42 @@ def main():
             print(f"Session file not found: {session_file}")
             sys.exit(1)
 
-    # Extract and format
-    messages = extract_messages(session_file)
+    # Extract and format. The chain is followed from the newest transcript, so one window's
+    # LOG starts at its real beginning even when the app forked it.
+    rows, ancestors, notes = preloaded or load_chain(session_file)
+    for n in notes:
+        print(f"Note: {n}", file=sys.stderr)
+    if ancestors:
+        print(f"Followed the fork chain: {' -> '.join(a[:8] for a in ancestors)} -> {session_id[:8]}",
+              file=sys.stderr)
+    advance = bool(recorded_id and session_id != recorded_id and recorded_id in ancestors)
+    if session_id and recorded_id and session_id != recorded_id and not advance:
+        print(f"Note: the file's YAML says session {recorded_id}, but you passed "
+              f"{session_id}. Using the one you passed.", file=sys.stderr)
+    # A file pinned to some OTHER session than the one we were told to extract keeps its YAML
+    # (the old explicit-id behavior); the chain only moves YAML that belongs to this window.
+    foreign = bool(recorded_id and session_id != recorded_id and not advance)
+    if existing is not None and not allow_shorter:
+        recorded_chain = yaml_list(existing, 'continues')
+        lost = [a for a in recorded_chain if a not in ancestors]
+        if foreign and recorded_chain:
+            print(f"Not refreshing {output_file}: it records a merged window ({recorded_id}, continues: "
+                  f"{', '.join(recorded_chain)}), and {session_id} is a different transcript than the one it "
+                  f"follows, so this run would replace the merged LOG with that transcript alone. Pass "
+                  f"--allow-shorter-chain to do it anyway.")
+            sys.exit(1)
+        if lost and not foreign:
+            print(f"Not refreshing {output_file}: its YAML records an earlier transcript ({', '.join(lost)}) that this "
+                  f"run did not reach (the transcript is gone, or it no longer reads as this one's parent: see the "
+                  f"Note above), so it would replace a merged LOG with a partial one. Restore the transcript, or "
+                  f"pass --allow-shorter-chain to accept the shorter LOG.")
+            sys.exit(1)
+
+    messages = extract_messages(rows)
     print(f"Extracted {len(messages)} messages", file=sys.stderr)
 
     formatted = format_as_log(messages, session_id)
+    chain_line = f"[{', '.join(ancestors)}]"
 
     # Output
     if output_path:
@@ -565,6 +968,24 @@ def main():
                 # Pin the file to this session so every later refresh targets it
                 existing = with_session_id(existing, session_id)
                 print(f"Recorded session_id {session_id} in the file's YAML", file=sys.stderr)
+            elif advance:
+                existing = set_yaml_line(existing, 'session_id', session_id)
+                print(f"The app forked {recorded_id[:8]} into {session_id[:8]}; the file's session_id now "
+                      f"follows the newest transcript", file=sys.stderr)
+            replaced = bool(allow_shorter and yaml_list(existing, 'continues') and
+                            (foreign or set(yaml_list(existing, 'continues')) - set(ancestors)))
+            if foreign and not replaced:
+                pass
+            elif ancestors and not foreign:
+                existing = set_yaml_line(existing, 'continues', chain_line)
+            elif yaml_value(existing, 'continues') is not None:
+                existing = drop_yaml_line(existing, 'continues')
+            if replaced:
+                # The override replaces a merged LOG. The early history may exist ONLY here (the
+                # app's default keeps transcripts 30 days), so keep what is being replaced.
+                kept = Path(str(output_file) + '.replaced')
+                kept.write_text(output_path.read_text(encoding='utf-8'), encoding='utf-8')
+                print(f"Kept the LOG being replaced at: {kept}", file=sys.stderr)
             idx = find_log_header(existing)
             if idx is not None:
                 # Idempotent refresh: keep everything through the header,
@@ -579,8 +1000,18 @@ def main():
             # New file: record the session and include the header, so every
             # later run refreshes the same session in place
             output_path.parent.mkdir(parents=True, exist_ok=True)
-            output_path.write_text(f"---\nsession_id: {session_id}\n---\n\n## LOG\n" + formatted, encoding='utf-8')
+            cont = f"continues: {chain_line}\n" if ancestors else ""
+            output_path.write_text(f"---\nsession_id: {session_id}\n{cont}---\n\n## LOG\n" + formatted,
+                                   encoding='utf-8')
             print(f"Wrote to: {output_file}", file=sys.stderr)
+        for f in ancestor_files_with_log(output_path, ancestors):
+            print(f"⚠️  {f.name} still carries its own LOG for an earlier transcript of this window, which now "
+                  f"duplicates part of this one. Make it a pointer:\n"
+                  # Printed to be pasted: quoted and forward-slashed so it survives a space in the
+                  # path and Git Bash on Windows, and named for the Python that is running now.
+                  f"    {Path(sys.executable).stem or 'python3'} Core/skills/sync/extract-session.py "
+                  f"--stub \"{f.as_posix()}\" --into \"{Path(output_file).as_posix()}\"",
+                  file=sys.stderr)
     else:
         print(formatted)
     report_human()

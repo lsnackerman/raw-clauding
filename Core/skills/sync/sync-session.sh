@@ -44,6 +44,23 @@ cd "$(dirname "$(readlink -f "$0" 2>/dev/null || greadlink -f "$0" 2>/dev/null |
 EXTRACT="Core/skills/sync/extract-session.py"
 SESSIONS_DIR="Core/sessions"
 
+# A working Python, not just one on PATH: on Windows `python3` is often the Microsoft
+# Store stub, which exists and fails when run. Override with $PYTHON.
+# (Found up here because the fork lookup below needs it as well as the extract at the end.)
+PYTHON="${PYTHON:-}"
+if [ -z "$PYTHON" ]; then
+  for cand in python3 python py; do
+    if command -v "$cand" >/dev/null 2>&1 && "$cand" -c 'import sys' >/dev/null 2>&1; then
+      PYTHON="$cand"; break
+    fi
+  done
+fi
+if [ -z "$PYTHON" ]; then
+  echo "✗ No working Python found (tried python3, python, py). Set \$PYTHON to the interpreter path." >&2
+  exit 1
+fi
+
+LEAF=""
 if [ $# -gt 0 ]; then
   TARGET="$1"
 else
@@ -96,7 +113,34 @@ else
 
     if [ -n "$SESSION_ID" ]; then
       # Match session file by YAML session_id (handles concurrent sessions correctly)
-      TARGET=$(grep -l "session_id: $SESSION_ID" "$SESSIONS_DIR"/20*.md 2>/dev/null | head -1 || true)
+      # Anchored to the start of a line: a different session whose conversation only QUOTES
+      # this id must not match, or its file gets refreshed in place of yours.
+      MATCHES=$(grep -l "^session_id: $SESSION_ID" "$SESSIONS_DIR"/20*.md 2>/dev/null || true)
+      TARGET=$(printf '%s\n' "$MATCHES" | head -1)
+      # One window should have one file. Two files recording the same id is how a wrap made
+      # after a fork ends up with an empty LOG while this script reports success, so say so.
+      if [ "$(printf '%s\n' "$MATCHES" | grep -c . || true)" -gt 1 ]; then
+        echo "⚠ More than one session file records this session_id; syncing the first one listed:" >&2
+        printf '%s\n' "$MATCHES" | sed 's/^/    /' >&2
+        echo "  If you meant the other, pass its path explicitly. (edge-cases.md § Forked transcripts)" >&2
+      fi
+
+      # The desktop app can fork a window into a NEW transcript (new session id) while the
+      # window's file is still pinned to an earlier id. No file carries this id, so ask the
+      # extractor which transcripts this one continues (nearest first) and use the file pinned
+      # to the first of them that is not a pointer. The extractor then moves the file's
+      # session_id forward and folds the whole chain into one LOG (edge-cases.md § Forked
+      # transcripts). Without this, one window ends up with two session files.
+      # (`tr -d '\r'`: Python on Windows ends its lines with CRLF, and a stray \r on an id
+      # would make the grep below miss.)
+      if [ -z "$TARGET" ]; then
+        for ANC in $("$PYTHON" "$EXTRACT" --ancestors "$SESSION_ID" 2>/dev/null | tr -d '\r' || true); do
+          for F in $(grep -l "^session_id: $ANC" "$SESSIONS_DIR"/20*.md 2>/dev/null || true); do
+            if ! grep -q '^continued_in:' "$F"; then TARGET="$F"; LEAF="$SESSION_ID"; break; fi
+          done
+          [ -n "$TARGET" ] && break
+        done
+      fi
     fi
   fi
 
@@ -122,19 +166,8 @@ else
 fi
 
 echo "Target: $TARGET"
-
-# A working Python, not just one on PATH: on Windows `python3` is often the Microsoft
-# Store stub, which exists and fails when run. Override with $PYTHON.
-PYTHON="${PYTHON:-}"
-if [ -z "$PYTHON" ]; then
-  for cand in python3 python py; do
-    if command -v "$cand" >/dev/null 2>&1 && "$cand" -c 'import sys' >/dev/null 2>&1; then
-      PYTHON="$cand"; break
-    fi
-  done
+if [ -n "$LEAF" ]; then
+  "$PYTHON" "$EXTRACT" "$LEAF" "$TARGET"
+else
+  "$PYTHON" "$EXTRACT" "$TARGET"
 fi
-if [ -z "$PYTHON" ]; then
-  echo "✗ No working Python found (tried python3, python, py). Set \$PYTHON to the interpreter path." >&2
-  exit 1
-fi
-"$PYTHON" "$EXTRACT" "$TARGET"

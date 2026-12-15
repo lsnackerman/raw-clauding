@@ -1,12 +1,14 @@
 # Edge cases — session capture under non-standard conditions
 
-*Read this when something's off: compaction boundaries, context-limit hits, hard kills, or Cursor sessions. Normal flow is `/sync`; this is when `/sync` isn't enough.*
+*Read this when something's off: compaction boundaries, forked transcripts, context-limit hits, hard kills, or Cursor sessions. Normal flow is `/sync`; this is when `/sync` isn't enough.*
 
 ---
 
 ## Compacted sessions (context reset mid-session)
 
 The JSONL file keeps everything, pre-compaction AND post-compaction. **All compactions within the same Claude Code session stay in the same JSONL.** You don't need to hunt for a different file after compaction.
+
+> **One exception: the desktop app can fork a conversation into a new session id.** `/sync` follows that chain and builds one LOG → § Forked transcripts, below.
 
 **Compaction ≠ session end.** The JSONL on disk is append-only. Working memory resets, but the session file keeps growing. Don't let compaction trick you into premature extraction. Wait until the session is truly ending.
 
@@ -19,6 +21,8 @@ Extraction includes system continuation summaries (~200 lines each). These summa
 **Keep the compaction summaries.** They're a free structured retrospective (chronological analysis, errors/fixes, all user messages, pending tasks). Different lens on the same material. Useful for quick re-entry.
 
 ### Mark each boundary in the session file
+
+**`/sync` does this itself.** The extractor recognizes the app's summary rows and writes each one under a heading, `### ⟲ Context compacted here: summary N of M`, with a line saying the quoted text is the app's summary, not something either of you said. It also keeps the note the app leaves when its safety classifier stops a reply (`*(app note)*`). The template below is for a LOG you assemble by hand (a context-limit hit, a foreign session), where the script can't help. Keep a hand-assembled log above the bare `## LOG` line, or in a file `/sync` doesn't manage: the next sync replaces everything below that line.
 
 ```
 <!-- COMPACTION BOUNDARY: Context compacted here. Summary below, then Session N LOG. -->
@@ -38,13 +42,46 @@ If you're a fresh instance after compaction, check the session file state before
 
 1. Does a session file exist for this session ID? (Check `Core/sessions/` for the date + ID)
 2. If yes, is it complete? Read the end of the file. If it cuts off mid-conversation or the last LOG section is short/empty, it's incomplete.
-3. If incomplete, run `/sync` to refresh. The script handles incremental capture idempotently.
-4. Add compaction boundary markers for any new boundaries in the appended content.
-5. Don't assume the previous instance captured everything. Compaction often interrupts mid-wrap.
+3. If incomplete, run `/sync` to refresh. The script handles incremental capture idempotently, and marks each compaction boundary itself.
+4. Don't assume the previous instance captured everything. Compaction often interrupts mid-wrap.
 
 ### If wrap already completed pre-compaction
 
-The session file exists and looks "done", but it's missing you. Your compaction summary (the continuation message in your system prompt) needs to be appended to the session file as a `## COMPACTION SUMMARY` section, followed by a `## LOG — Session N (post-compaction)` for any post-compaction conversation. The summary is the bridge between what the previous instance lived and what you can see. It's a structured retrospective of the full session that doesn't exist anywhere else once your context window closes. **Don't skip it, and capture the full summary, not a condensed version.** The texture matters for future re-entry.
+The session file exists and looks "done", but it stops where the wrap ran. Run `/sync`: the compaction summary and everything after it land in the LOG, the summary under a `### ⟲ Context compacted here` heading. The summary is the bridge between what the previous instance lived and what you can see, and the script captures it whole. Then add what happened since to the RECAP and to `THREADS.md`, if next-you would act on it.
+
+---
+
+## Forked transcripts (one app window, two or more session ids)
+
+*`/sync` handles this itself. Read this when it prints one of the lines below.*
+
+**What the app does.** The desktop app sometimes continues one conversation in a NEW transcript with a new session id. Seen so far: when it rewinds after its safety classifier stops a reply, and when a message is interrupted and sent again. The new file opens with copies of the old transcript's rows (same row `uuid`), then its own. After a compaction the copy can be only the summary and what followed it, so the new transcript alone can lack the whole early conversation. The extractor follows the chain back and writes one LOG for the window. The session file's YAML records it: `session_id:` is the newest transcript, and `continues: [oldest, ..., nearest]` lists the earlier ones.
+
+**What `/sync` printed, and what to do.**
+
+| It printed | What happened | What to do |
+|---|---|---|
+| `Followed the fork chain: A -> B` | The chain was merged into one LOG. The old transcript's own ending (the attempt the app moved on from) sits just above the `### ⑂ Transcript forked here` heading. | Nothing. Check that the LOG's first line is the window's first message. |
+| `The app forked A into B; the file's session_id now follows the newest transcript` | The window's existing file caught up. It keeps its name. | Don't create a second file for the new id. |
+| `⚠️ … still carries its own LOG …` | Two files hold one window: a second file was made under the new id (a `/wrap` after the fork, say), and the earlier file's LOG is now duplicated. | Run the `--stub` command it prints. The earlier file keeps its YAML and RECAP, gains `continued_in:`, and its LOG becomes a link. |
+| `⚠ More than one session file records this session_id` | Two files carry the same id, usually because a new file was made after the window's own file had already caught up. | Decide which file is the window's (usually the older one, which holds the LOG), move what you wrote in the other into it, and pass its path to `/sync`. Then delete the other file once nothing in it is needed: until you do, the warning repeats and a plain `/sync` keeps choosing whichever file sorts first. |
+| `Note: Concurrent fork: …` | The older transcript was still being written when the new one began, so it is a branch and not a hand-over. It was not followed. | Nothing, if the older transcript has its own session file; two files is right. If it has none, give it one, or the early conversation is saved nowhere: `python3 Core/skills/sync/extract-session.py <older-id> Core/sessions/{date}-{first segment}.md`. |
+| `Note: This transcript opens on rows copied from an older one, but no older transcript holding them is in the folder` | The app forked the conversation, and the earlier transcript is no longer in the project's folder (Claude Code deletes them after 30 days by default). | Nothing can be recovered by `/sync`. The LOG starts where this transcript does; say so in the RECAP. |
+| `Not refreshing …` | This run would replace a merged LOG with less. Either an earlier transcript the file records is gone or no longer reads as the parent, or the file records a chain and you passed an id other than its own or a newer one that continues it. | Restore the transcript, or run the extractor directly with the override (the `/sync` wrapper doesn't pass it on): `python3 Core/skills/sync/extract-session.py --allow-shorter-chain Core/sessions/FILE.md`. It first copies the file as it was to `<file>.replaced`. Claude Code deletes transcripts after 30 days by default, so a merged LOG can be the only copy of the early conversation. |
+| `… is a pointer: this session continues in …` | You synced a file that was stubbed. | Sync the file it names. |
+
+The `--stub` command refuses when the earlier file's id is not in the newer file's `continues`, and when any line of the earlier LOG or of its transcript is missing from the newer file. `--force` overrides the missing-lines check only. Nothing here renames or deletes a file.
+
+**How the parent is found.** From the copied rows: the comment block above `find_parent` in `extract-session.py` gives the three signals. Newer versions of the app also write a `derived-from` header row whose `via: fork` entry names the parent (most such rows say `via: launch` and are not forks). The extractor doesn't read that row, and where we have seen a fork entry, the two agreed.
+
+**Census.** `python3 Core/skills/sync/extract-session.py --forks` lists every transcript in the project that looks like a fork and what it resolves to. Rerun it after an app update: if the app changes how it writes copies, a fork you know happened won't be on the list.
+
+**What we don't know yet.**
+
+- Whether the app keeps writing copies this way. The gate rests on a copied row being older than the new transcript's first own row.
+- What else makes a fork. Claude Code documents `/branch`, `/fork` and `--fork-session`, which copy a conversation under a new id on purpose; none has been tried against this. Content alone can't tell a window continuing from a separate window that copied the same rows, and the rule bets on the first. A copy whose original keeps running is the "Concurrent fork" case above, and that test has not fired on a real transcript.
+- A fork whose first copied row is under 2 seconds older than the new transcript looks like an ordinary session and goes unfollowed.
+- Native Windows. This was built and tested on macOS and has not been run on Windows.
 
 ---
 
