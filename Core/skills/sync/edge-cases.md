@@ -146,9 +146,25 @@ Same verify-by-content move `/wrap` uses to confirm its own session, just pointe
 
 ---
 
-## Sub-agent capture — return values are already in the log; transcripts aren't (and by design)
+## Sub-agent capture — reports go in the log; transcripts don't (and by design)
 
-When a session spawns sub-agents (the Agent tool, a `/explore` fan-out), **their return values are already captured, with no special handling.** The harness injects each agent's completion into the *main* session's JSONL as a user-type message, so the extractor passes the `<result>` block through like any user turn. A rich fan-out already lands its findings in the LOG verbatim.
+When a session spawns sub-agents (the Agent tool, a `/explore` fan-out), **`/sync` writes each report an agent hands back into the LOG**, where it arrived, under `### ⌁ Agent report: {what the agent was launched to do}`, and prints how many it wrote (`SKILL.md` § The format, "Sub-agents' reports go in, as delivered").
+
+**What "as delivered" means.**
+
+- It is the app's delivered text. Tags the app neutralized are left as they arrived, and some reports open with the app's own bracketed note saying it did so.
+- Above roughly 50 KB the app hands back a 2 KB preview and a file path in place of the report. The block's first line says so, and the path it names (under the session's `tool-results/` folder) held the full text.
+- A report you'll cite later is still worth saving to its own file.
+
+**How a report reaches the main session's JSONL depends on the app's version.** Since Claude Code 2.1.272 (September 2026) a report is handed back on a row of its own carrying `origin.kind: peer` and `origin.handback`: a `user` row marked `isMeta`, or a `queued_command` attachment. That row had three shapes between September and November 2026, which is why the sync prints a count. Earlier versions of this script dropped both kinds of row, so a session file they wrote has none of its agents' reports (`SKILL.md` says how to read them). Before 2.1.272 the app put an agent's result inside a `<task-notification>` message. One that arrived as its own turn is in the LOG, as a quoted turn. One that arrived while the AI was mid-turn never was, and neither was the result of an agent the AI waited for, which came back as the tool call's own result.
+
+| `/sync` printed | What it means | What to do |
+|---|---|---|
+| `Agent reports: 5 in the LOG as report blocks (6 agents launched)` | Five reports were written, and six agents were launched. The numbers needn't match: an agent still running has no report yet, and one that was sent a follow-up reports again, so the first number can be the larger one too. | Nothing, unless an agent that finished has no report. Then read the next row. |
+| `Agent reports: 0 in the LOG …`, then `None arrived as a hand-back` | Agents were launched and no report came back as a hand-back. | If the agents are still running, sync again later. An agent that failed has no report. If the transcript is from before 2.1.272, see the paragraph above. Otherwise the app has probably changed how it delivers a report again: compare `_agent_report` in `extract-session.py` with a hand-back row in the transcript. |
+| No `Agent reports` line | The session launched no agents and received no reports. | Nothing. |
+
+**What we don't know yet.** Whether every report belongs in a LOG whole. Today each one goes in, so a session that sends forty agents to convert forty files carries all forty returns, and its LOG can grow more than tenfold. That keeps the one thing nothing else keeps. It can also put work product that already lives in files into the record of a conversation. If it gets in your way, the place to change it is the `agent_report` branch of `format_as_log` in `extract-session.py`.
 
 **Full agent transcripts are a separate, non-captured thing**, and deliberately so. Each agent's step-by-step transcript (briefing prompt + every tool call + final text; note **`thinking` blocks are stored empty or reduced to a short summary**, so it's the *exploration path + output*, not the agent's inner monologue) lives at:
 
@@ -158,7 +174,7 @@ When a session spawns sub-agents (the Agent tool, a `/explore` fan-out), **their
 
 These **survive a hard kill** (persistent project dir, not the ephemeral scratchpad) but get cleaned eventually, so they're a **manual, time-limited forensic reach**, not part of standard capture.
 
-**Not archiving them by default is the right call, not a gap.** The return value IS the designed artifact (`Core/rules/sub-agents.md` § Completion contracts — the return text is the completion signal, and reflection gets baked into the deliverable); the transcript is raw exploration the agent already *distilled into* its return. Inlining eight transcripts would drown the both-voices LOG and hoard raw material the return already captured. Reach for a `subagents/agent-{id}.jsonl` only in the rare forensic case, when an agent returned something thin or wrong and you need to see *what it read* to understand why.
+**Not archiving them by default is the right call, not a gap.** The return value IS the designed artifact (`Core/rules/sub-agents.md` § Completion contracts — the return text is the completion signal, and reflection gets baked into the deliverable); the transcript is raw exploration the agent already *distilled into* its return. Inlining eight transcripts would drown the both-voices LOG and hoard raw material the report already holds. Reach for a `subagents/agent-{id}.jsonl` only in the rare forensic case, when an agent returned something thin or wrong and you need to see *what it read* to understand why.
 
 ---
 

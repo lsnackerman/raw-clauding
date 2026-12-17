@@ -111,11 +111,42 @@ else
       fi
     fi
 
+    # Files whose FRONTMATTER (the block between the first two `---` lines) has a line starting
+    # with $1. Never the body: a LOG quotes other sessions' headers, in the AI's own text and
+    # inside sub-agents' reports. A whole-file search takes such a quote for the header, so a
+    # session whose id is quoted in ANOTHER session's file refreshes that file, exits 0, and
+    # leaves its own stale.
+    # Only regular files are handed over, and awk opens each one by hand, so a folder with a
+    # session file's name, a broken link, or a file it has no permission to read is skipped
+    # and the files after it are still read. Some awks stop at the first one they can't open.
+    # Trailing spaces and \r come off each line first: Python on Windows writes a session file
+    # with CRLF line endings, and the extractor reads `--- ` as a frontmatter line too.
+    fm_files() {
+      local want="$1" f; shift
+      local files=()
+      for f in "$@"; do
+        if [ -f "$f" ]; then files+=("$f"); fi
+      done
+      if [ ${#files[@]} -eq 0 ]; then return 0; fi
+      awk -v want="$want" 'BEGIN {
+        for (i = 1; i < ARGC; i++) {
+          f = ARGV[i]; n = 0
+          while ((getline line < f) > 0) {
+            sub(/[ \t\r]+$/, "", line); n++
+            if (n == 1) { if (line != "---") break; continue }
+            if (line == "---") break
+            if (index(line, want) == 1) { print f; break }
+          }
+          close(f)
+        }
+      }' "${files[@]}" 2>/dev/null || true
+    }
+
     if [ -n "$SESSION_ID" ]; then
       # Match session file by YAML session_id (handles concurrent sessions correctly)
-      # Anchored to the start of a line: a different session whose conversation only QUOTES
-      # this id must not match, or its file gets refreshed in place of yours.
-      MATCHES=$(grep -l "^session_id: $SESSION_ID" "$SESSIONS_DIR"/20*.md 2>/dev/null || true)
+      # Frontmatter only: a different session whose conversation only QUOTES this id
+      # must not match, or its file gets refreshed in place of yours.
+      MATCHES=$(fm_files "session_id: $SESSION_ID" "$SESSIONS_DIR"/20*.md)
       TARGET=$(printf '%s\n' "$MATCHES" | head -1)
       # One window should have one file. Two files recording the same id is how a wrap made
       # after a fork ends up with an empty LOG while this script reports success, so say so.
@@ -132,11 +163,11 @@ else
       # session_id forward and folds the whole chain into one LOG (edge-cases.md § Forked
       # transcripts). Without this, one window ends up with two session files.
       # (`tr -d '\r'`: Python on Windows ends its lines with CRLF, and a stray \r on an id
-      # would make the grep below miss.)
+      # would make the match below miss.)
       if [ -z "$TARGET" ]; then
         for ANC in $("$PYTHON" "$EXTRACT" --ancestors "$SESSION_ID" 2>/dev/null | tr -d '\r' || true); do
-          for F in $(grep -l "^session_id: $ANC" "$SESSIONS_DIR"/20*.md 2>/dev/null || true); do
-            if ! grep -q '^continued_in:' "$F"; then TARGET="$F"; LEAF="$SESSION_ID"; break; fi
+          for F in $(fm_files "session_id: $ANC" "$SESSIONS_DIR"/20*.md); do
+            if [ -z "$(fm_files 'continued_in:' "$F")" ]; then TARGET="$F"; LEAF="$SESSION_ID"; break; fi
           done
           [ -n "$TARGET" ] && break
         done

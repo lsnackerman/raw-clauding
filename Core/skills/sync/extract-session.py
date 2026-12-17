@@ -2,6 +2,9 @@
 """
 Extract verbatim conversation from Claude Code or Cursor session files.
 
+CHANGING THIS FILE? Run `python3 Core/skills/sync/test-extract-session.py` before
+and after. A one-line fix here once caused two worse bugs.
+
 Usage:
     python extract-session.py                       # Auto-detect → stdout
     python extract-session.py SESSION_ID           # Specific session → stdout
@@ -65,6 +68,15 @@ Format:
     > user message
 
     assistant response
+
+    ### ⌁ Agent report: what the agent was launched to do
+    (then the report, as it arrived, in a fenced block)
+
+Sub-agents' reports: a report is thinking done on your behalf and nothing else keeps it, so
+it goes in as delivered, under `### ⌁ Agent report: {what it was launched to do}`, in a
+fenced block with every line indented, so its own headings and tags stay text and none of its
+lines sits at column zero. A count of reports written goes to stderr. Messages from OTHER
+sessions are still left out.
 """
 
 import json
@@ -270,6 +282,9 @@ def extract_messages(rows):
     """
     messages = []
     detected_format = None
+    SEEN_REPORTS.clear()   # per extraction
+    REPORTS['written'] = 0
+    REPORTS['launched'].clear()
 
     for data in rows:
         # Detect format from first parseable line
@@ -300,8 +315,87 @@ def _is_human(origin):
     return isinstance(origin, dict) and origin.get('kind') == 'human'
 
 
+# Sub-agents. Since app version 2.1.272 (September 2026, CLI and desktop app alike) a report an
+# agent hands back arrives with origin.kind 'peer' and origin.handback, on one of two rows: a
+# `user` row marked isMeta, or a `queued_command` attachment. Which row is not foreground vs
+# background: background reports ride the queue too. The isMeta filter drops the first and the
+# human-origin filter the second, so without the code below no report reaches the LOG. They
+# are thinking done on your behalf and nothing else keeps them, so they go in, in a labelled
+# block.
+# The row had three shapes between September and November 2026 (text in `body` only, then
+# `handbackReportText` too, then `handbackToolUseId`), so main() prints how many were written:
+# the next change should show as a count that doesn't add up, not as silence.
+AGENT_CALLS = {}    # tool_use id -> what the agent was launched to do
+AGENT_NAMES = {}    # agent id -> that description, once the launch result names the id
+SEEN_REPORTS = set()
+REPORTS = {'written': 0, 'launched': set()}
+
+
+def _agent_report(origin):
+    """(agent id, agent type, report text, hand-back key) when this origin is a sub-agent
+    handing its report back."""
+    if not (isinstance(origin, dict) and origin.get('handback')):
+        return None
+    text = origin.get('handbackReportText')
+    if not isinstance(text, str) or not text.strip():
+        # Older shape: the report sits in `body`, after a fixed preamble, indented two spaces.
+        # split('\n'), not splitlines(): the app indented by "\n", so only "\n" undoes it.
+        text = (origin.get('body') or '').split('The report follows:', 1)[-1]
+        text = '\n'.join(ln[2:] if ln.startswith('  ') else ln for ln in text.split('\n'))
+    if not text.strip():
+        return None
+    # str(): these are names from the app's own row, and a shape nobody has seen yet should
+    # print oddly, not stop the sync.
+    agent_id = str(origin.get('from') or origin.get('senderTaskId') or '')
+    agent_type = ' '.join(str(origin.get('name') or 'agent').split())
+    # One hand-back is one tool call inside the agent. Its id tells one report that arrived on
+    # two rows (write once) from an agent that sent the same words twice (write both).
+    return (agent_id, agent_type, text.strip('\n'), str(origin.get('handbackToolUseId') or text))
+
+
+def _add_report(messages, report):
+    agent_id, agent_type, text, key = report
+    if (agent_id, key) in SEEN_REPORTS:   # the same hand-back on two rows
+        return
+    SEEN_REPORTS.add((agent_id, key))
+    REPORTS['written'] += 1
+    # The label is settled here, while the launch is known, so formatting needs no module state.
+    label = ' '.join((AGENT_NAMES.get(agent_id) or agent_type).split())
+    messages.append(('agent_report', (agent_id, agent_type, text, label)))
+
+
+def _report_block(body):
+    """A report's text as a fenced block with every line indented four spaces.
+    The fence makes it render as code in any Markdown viewer. The indent means no line of a
+    report can sit at column zero, so nothing that reads a LOG by line (a grep for '^> ' or
+    '^## ', a search for a 'session_id:' line) can take a report's line for the LOG's own. The
+    app's own wrapper indents every report line for the same reason."""
+    fence = '`' * max(4, max((len(m) for m in re.findall(r'`+', body)), default=0) + 1)
+    inner = '\n'.join(('    ' + ln) if ln.strip() else '' for ln in body.split('\n'))
+    return f"{fence}text\n{inner}\n{fence}"
+
+
 def _extract_claude_code(data, messages):
     """Extract from Claude Code JSONL format (uses 'type' field)."""
+    # Remember what each agent was launched to do, so its report can be labelled when it comes back.
+    # Any tool call with a description is kept, whatever the tool is called (it has been `Task`
+    # and `Agent`): a call counts as a launch only when its result names an agent id, below.
+    if data.get('type') == 'assistant':
+        for item in (data.get('message', {}).get('content') or []):
+            if isinstance(item, dict) and item.get('type') == 'tool_use':
+                tool_input, tool_id = item.get('input'), item.get('id')
+                described = tool_input.get('description') if isinstance(tool_input, dict) else None
+                if isinstance(described, str) and described and isinstance(tool_id, str):
+                    AGENT_CALLS[tool_id] = described
+    launched = data.get('toolUseResult')
+    agent_id = launched.get('agentId') if isinstance(launched, dict) else None
+    if data.get('type') == 'user' and isinstance(agent_id, str) and agent_id:
+        content = data.get('message', {}).get('content')
+        for item in (content if isinstance(content, list) else []):
+            tool_id = item.get('tool_use_id') if isinstance(item, dict) else None
+            if isinstance(tool_id, str) and tool_id in AGENT_CALLS:
+                AGENT_NAMES[agent_id] = AGENT_CALLS[tool_id]
+                REPORTS['launched'].add(agent_id)
     # Not a transcript row: the seam merge_rows() leaves where one transcript hands over to the next.
     if data.get('type') == '_fork':
         messages.append(('fork', (data.get('parent'), data.get('child'))))
@@ -326,6 +420,14 @@ def _extract_claude_code(data, messages):
         if isinstance(content, str) and content.strip():
             messages.append(('note', content.strip()))
         return
+    # A sub-agent's report on a `user` row. It is told by its origin, not by isMeta: without
+    # that flag the app's wrapper text would print as the person's turn and the report would
+    # be lost.
+    if data.get('type') == 'user':
+        report = _agent_report(data.get('origin'))
+        if report:
+            _add_report(messages, report)
+            return
     # User messages
     if data.get('type') == 'user' and not data.get('isMeta'):
         content = data.get('message', {}).get('content', '')
@@ -364,7 +466,9 @@ def _extract_claude_code(data, messages):
         # The app can prepend a <system-reminder> block to a person's turn, so skipping
         # any entry that CONTAINS one dropped their words too.
         # Same for the app's own event messages.
-        # (Not <task-notification>: that's an agent's result. Keep it.)
+        # (Not <task-notification>: that's an agent's notice. Keep it. Older versions of the
+        # app put the agent's result in it; newer ones make it a one-line pointer and hand
+        # the report back on its own row, read above and below.)
         for tag in ('system-reminder', 'side-sessions-event', 'ci-monitor-event'):
             text_content = re.sub(rf'<{tag}>.*?</{tag}>', '', text_content, flags=re.DOTALL)
             if f'<{tag}>' in text_content:  # unclosed: nothing after it is theirs
@@ -380,6 +484,11 @@ def _extract_claude_code(data, messages):
     # the person; agent completions and other sessions' messages ride the same queue.
     elif data.get('type') == 'attachment':
         att = data.get('attachment') or {}
+        # A sub-agent's report, whatever attachment type carries it (today: `queued_command`).
+        report = _agent_report(att.get('origin'))
+        if report:
+            _add_report(messages, report)
+            return
         if att.get('type') != 'queued_command' or not _is_human(att.get('origin')):
             return
         HUMAN['sent'] += 1
@@ -471,7 +580,23 @@ def format_as_log(messages, session_id=None):
     total_summaries = sum(1 for role, _ in messages if role == 'compaction')
     summary_n = 0
     for role, text in messages:
-        if role == 'user':
+        if role == 'agent_report':
+            # A heading, so the report can be found in the outline; a block, so its own headings,
+            # tags and code stay text and it reads as neither of your voices.
+            agent_id, agent_type, body, label = text
+            who = f"{agent_type}, `{agent_id[:8]}`" if agent_id else agent_type
+            output.append(f"### ⌁ Agent report: {label}")
+            output.append("")
+            if body.lstrip().startswith('<persisted-output>'):
+                # Above roughly 50 KB the app delivers a short preview and a path, not the report.
+                output.append(f"*A sub-agent ({who}) sent back a report too large for the app to deliver whole. "
+                              f"What arrived is the preview below; the path in it held the full text. Neither of us said it.*")
+            else:
+                output.append(f"*What a sub-agent ({who}) sent back, as it arrived. Neither of us said it.*")
+            output.append("")
+            # A 1-tuple, not a string: the block is kept out of the blank-line collapse below.
+            output.append((_report_block(body),))
+        elif role == 'user':
             lines = text.split('\n')
             quoted = '\n> '.join(lines)
             output.append(f"> {quoted}")
@@ -498,11 +623,27 @@ def format_as_log(messages, session_id=None):
             output.append(text)
         output.append("")
 
-    # Collapse runs of 3+ blank lines to 2 (one blank line between messages)
+    # Collapse runs of 3+ blank lines to 2 (one blank line between messages), everywhere but
+    # inside a report block, which is someone's text. So `output` is cut at each block: the
+    # stretches of text between blocks are joined and collapsed one by one, and the blocks go
+    # back between them untouched. The result is '\n'.join(output) with only the text collapsed.
     import re
-    result = '\n'.join(output)
-    result = re.sub(r'\n{3,}', '\n\n', result)
-    return result
+    runs, blocks = [[]], []
+    for item in output:
+        if isinstance(item, tuple):
+            blocks.append(item[0])
+            runs.append([])
+        else:
+            runs[-1].append(item)
+    last = len(runs) - 1
+    pieces = []
+    for k, run in enumerate(runs):
+        # The empty strings stand for the line breaks that join a stretch to the blocks beside it.
+        text = '\n'.join(([''] if k else []) + run + ([''] if k < last else []))
+        pieces.append(re.sub(r'\n{3,}', '\n\n', text))
+        if k < last:
+            pieces.append(blocks[k])
+    return ''.join(pieces)
 
 
 def find_log_header(text):
@@ -1014,7 +1155,25 @@ def main():
                   file=sys.stderr)
     else:
         print(formatted)
+    report_agents()
     report_human()
+
+
+def report_agents():
+    """One line when the session launched sub-agents or received a report, so a change in how the
+    app delivers reports shows as a count that doesn't add up. Printed before the person's count,
+    which stays the last line."""
+    written, launched = REPORTS['written'], len(REPORTS['launched'])
+    if not (written or launched):
+        return
+    print(f"Agent reports: {written} in the LOG as report blocks "
+          f"({launched} agent{'' if launched == 1 else 's'} launched)", file=sys.stderr)
+    if launched and not written:
+        print("   None arrived as a hand-back. They may still be running, or have failed. A transcript "
+              "from before app version 2.1.272 (September 2026) has no hand-backs: a result that came as "
+              "a task notification in its own turn is in the LOG as a quoted turn, and one that came "
+              "mid-turn, or straight back to an AI that waited for its agent, was never in a LOG.",
+              file=sys.stderr)
 
 
 def report_human():

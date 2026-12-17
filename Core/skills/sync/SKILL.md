@@ -82,7 +82,14 @@ AI's next response, verbatim.
 
 Tool calls are interleaved in order as `[tools: Write path]` / `[tools: Grep 'pattern']`, the doing alongside the thinking. Note what that does **not** include: the *contents* of a file written to an ephemeral path (the session scratchpad, `/tmp/`) are never captured, so a reusable artifact left there is unrecoverable once the session ends and the transcript ages out (Claude Code keeps session JSONLs for 30 days by default, the `cleanupPeriodDays` setting). **The fix is upstream, not here** (`Core/rules/persist-before-pause.md` § the scratchpad is not "disk"): route reusable artifacts to a durable path in the system.
 
-**The human's turns: what's kept and what isn't.** A slash command they typed is kept as their turn (`/pickup the task doc`), built-in ones like `/model` included; a command's local output is skipped. Notes the app adds to a turn (`<system-reminder>`, `<side-sessions-event>`, `<ci-monitor-event>`) are stripped, and the words beside them are kept. A `<task-notification>` entry is an agent's result arriving, and it stays. A message sent while the AI is mid-turn lands where it arrived, marked `*(sent mid-turn)*`.
+**The human's turns: what's kept and what isn't.** A slash command they typed is kept as their turn (`/pickup the task doc`), built-in ones like `/model` included; a command's local output is skipped. Notes the app adds to a turn (`<system-reminder>`, `<side-sessions-event>`, `<ci-monitor-event>`) are stripped, and the words beside them are kept. A `<task-notification>` (the app's notice that an agent or a background command finished) stays, as a quoted turn, when it arrives as its own turn, and is left out when it arrives on the mid-turn queue. A message sent while the AI is mid-turn lands where it arrived, marked `*(sent mid-turn)*`. Messages from other sessions are left out.
+
+**Sub-agents' reports go in, as delivered.** A report is thinking done on your behalf, and nothing else keeps it. Each lands where it arrived, under `### ⌁ Agent report: {what the agent was launched to do}`, with a line saying neither of you said it, then the report in a fenced block with every line indented four spaces. The fence keeps its headings, tags and code as text; the indent means no line of a report sits at column zero, so a search for the LOG's own structure (`^> `, `^## LOG`, a `session_id:` line) never lands inside one.
+
+- **The sync prints a count:** `Agent reports: 5 in the LOG as report blocks (6 agents launched)`, on the line before `Your messages`. The two numbers needn't match: an agent still running when you sync has no report yet, and an agent that was sent a follow-up reports again. What to watch for is agents that finished and a count of 0, or far short of them. The app has changed how it delivers a report before, and that is how the next change will show.
+- **A session file synced before this was added has none of them.** From Claude Code 2.1.272 (September 2026) on, a report arrives on a row an earlier version of the script dropped. To read the reports from such a session, extract its transcript to a scratch file while the transcript still exists (Claude Code deletes them after 30 days by default): `python3 Core/skills/sync/extract-session.py <session-id> <scratch>.md`, with the scratch file somewhere outside `Core/sessions/`. Syncing the old file again also works, and like every sync it replaces everything under `## LOG`, so first check that nothing there was written or assembled by hand.
+
+What "as delivered" leaves out, how long a LOG can get, and what still isn't captured: `edge-cases.md` § Sub-agent capture.
 
 **What neither of you said is labelled.** The summary the app writes at a compaction sits under its own heading, `### ⟲ Context compacted here: summary N of M`, quoted and marked as the app's words. A note the app leaves when its safety classifier stops a reply is kept as `*(app note)*`. Where the app forked the conversation into a new transcript, the seam gets `### ⑂ Transcript forked here` (`edge-cases.md` § Forked transcripts).
 
@@ -243,6 +250,8 @@ python3 Core/skills/sync/extract-session.py --stub OLD.md --into NEW.md  # make 
 Every sync form above follows a forked transcript's chain by itself; nothing extra to pass.
 
 **Shell wrapper**: `Core/skills/sync/sync-session.sh` handles YAML `session_id` parsing and finds the current session file. This is what `/sync` invokes.
+
+**Changing `extract-session.py` or the wrapper? Run `python3 Core/skills/sync/test-extract-session.py` before and after.** It builds its own transcripts and session files in a throwaway folder and reads none of yours. A pass means the file shapes already found still work; it can't find the next one, so after a change of any size, get a cold read as well (`/fresh-eyes`).
 
 ---
 
