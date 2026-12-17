@@ -315,6 +315,16 @@ def _is_human(origin):
     return isinstance(origin, dict) and origin.get('kind') == 'human'
 
 
+def _own_words(text):
+    """What is left of an entry once everything the app writes around a typed command is
+    taken out: its notes, the command and local-command tag blocks, an image marker. A real
+    command row leaves nothing. A message that quotes those tags leaves the person's words."""
+    for tag in ('system-reminder', 'side-sessions-event', 'ci-monitor-event'):
+        text = re.sub(rf'<{tag}>.*?</{tag}>', '', text, flags=re.DOTALL)
+    text = re.sub(r'<((?:local-)?command-[a-z-]+)>.*?</\1>', '', text, flags=re.DOTALL)
+    return text.replace('[image]', '').strip()
+
+
 # Sub-agents. Since app version 2.1.272 (September 2026, CLI and desktop app alike) a report an
 # agent hands back arrives with origin.kind 'peer' and origin.handback, on one of two rows: a
 # `user` row marked isMeta, or a `queued_command` attachment. Which row is not foreground vs
@@ -447,6 +457,13 @@ def _extract_claude_code(data, messages):
         # "/name args". The skill's own instructions arrive as a separate isMeta entry,
         # skipped above.
         command = re.search(r'<command-name>\s*(.*?)\s*</command-name>', text_content, re.DOTALL)
+        # An entry is a command only when it is nothing but the app's tags. A message that
+        # quotes those tags among its own words is an ordinary message, and it is kept whole.
+        # A command name inside a command's local output is part of that output, not a command.
+        own_words = _own_words(text_content)
+        outside_output = re.sub(r'<(local-command-[a-z-]+)>.*?</\1>', '', text_content, flags=re.DOTALL)
+        if command and (own_words or '<command-name>' not in outside_output):
+            command = None
         if command:
             args = re.search(r'<command-args>\s*(.*?)\s*</command-args>', text_content, re.DOTALL)
             typed = command.group(1) + (' ' + args.group(1) if args and args.group(1) else '')
@@ -458,7 +475,8 @@ def _extract_claude_code(data, messages):
 
         # Local-command output and its caveat: harness chatter, skip the whole entry.
         if '<local-command' in text_content:
-            return
+            if not own_words:   # ...unless someone's own words sit beside the tags
+                return
         human = _is_human(data.get('origin'))
         if human:
             HUMAN['sent'] += 1

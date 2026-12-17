@@ -27,11 +27,11 @@ Before the wrap machinery starts, figure out which session file you're working w
 1. List the recent transcripts: `ls -lt ~/.claude/projects/{project-slug}/*.jsonl | head -5`
 2. **Grep the top few for a distinctive phrase from this session's opening** — an unusual word, a slash-command you ran, a specific name. The file that contains the match is yours.
 
-**Compute the session file path**: `Core/sessions/{date}-{short-hash}.md`. The short hash is the first segment of the session UUID (e.g. `02701400-ba8e-426a-...` → `02701400`).
+**Compute the session file path**: `Core/sessions/{date}-{short-hash}.md`. The short hash is the first segment of the session UUID (e.g. `02701400-ba8e-426a-...` → `02701400`). If `Core/sessions/` already has a file for this session (`*-{short-hash}.md`, from an earlier wrap, whatever its date), that file is the path: in Step 4, add this wrap's RECAP above its `## LOG` and leave what is already there. A second file for one session stops `/sync`.
 
 **Did the app fork this window into a new transcript?** Then your id may be new while the window's session file already exists under an earlier id, and a second file would split one window in two. Before creating a file, run `python3 Core/skills/sync/extract-session.py --ancestors <your-session-id>`. If it prints ids, take them in the order printed and check whether `Core/sessions/` has a file named for one of them (`*-{first segment}.md`), skipping any file whose YAML has `continued_in:`. If one exists, that file is this window's: use its path everywhere below and `/sync` into it instead of creating a new one (the extractor moves its `session_id` forward and folds the chain into one LOG). In Step 4, add this wrap's RECAP above that file's `## LOG` and leave what is already there. Empty output means a plain session, or a fork it won't follow. More: `Core/skills/sync/edge-cases.md` § Forked transcripts.
 
-Hold this path in mind — every write below that points at the session uses it. Step 4 creates the file there.
+Hold this path in mind — every write below that points at the session uses it. Step 4 creates the file there, or adds to the one already there.
 
 ### 0. Surface + compound (AI goes first)
 
@@ -145,7 +145,7 @@ It's a **heuristic flagger, not a proof** — it compares word overlap, so it mi
 
 **Do this last so the full wrap is in the transcript before /sync reads from it.** The wrap itself is part of the session — decisions made, items reordered. Capture before wrapping and you lose the wrap. **Just run it — don't ask "ready to capture?" first.** It's mechanical; there's no decision point that needs the human.
 
-1. **Create the session file shell** at the path you computed up front (`Core/sessions/{date}-{short-hash}.md`):
+1. **Create the session file shell** at the path you computed up front (`Core/sessions/{date}-{short-hash}.md`). **If the file is already there** (an earlier wrap of this session, or a window the app forked), don't replace it: read it, add this wrap's RECAP above its `## LOG`, and leave its YAML and earlier RECAP as they are. For a new file:
    - **YAML frontmatter**: `date`, `session_id` (full UUID), `tasks`, `tags`, `summary` (+ `source: cursor` if Cursor)
    - **Title + RECAP** — synthesize what happened (decisions, discoveries, key threads)
    - **`## LOG`** header on its own line, left empty — /sync fills it
@@ -172,7 +172,7 @@ It's a **heuristic flagger, not a proof** — it compares word overlap, so it mi
 1. **Route home** — classify each item ONCE (ALIVE = action / PULLING = thread / THREADS = record), then route. Patterns → rules/lenses, friction → fix now, reflections → opus/. Core files first, MEMORY.md last.
 2. **Update task docs** — section-state changes append-don't-replace; refresh the doc's own handoff block; HOW (pending/completed), observations (task-specific), YAML (status + tags), reserve connections. All docs touched, one pass.
 3. **Handoff** — ALIVE (FOLLOW-UPS + the NEXT - {AREA} sections: append-then-prune, forward-reason the order, on-deck at top, sweep ripples) + MEMORY/CLAUDE.md currency + PULLING (drain) + THREADS (bulleted entry) + task doc SESSION INDEX. **Then `python3 Core/scripts/dup-check.py`** — read the items-examined count, not just the ✓.
-4. **Capture session (LAST)** — create the shell at the known path (YAML + RECAP + `## LOG`), `/sync` to populate. Just run it.
+4. **Capture session (LAST)** — create the shell at the known path (YAML + RECAP + `## LOG`), or add this wrap's RECAP to the file already there; `/sync` to populate. Just run it.
 
 **Capture last = full session in the LOG. Identify first = real path everywhere downstream.**
 

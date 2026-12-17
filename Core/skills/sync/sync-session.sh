@@ -142,19 +142,27 @@ else
       }' "${files[@]}" 2>/dev/null || true
     }
 
+    # One window should have one file. When more than one file records the same id, stop and
+    # name them; don't pick. The first one listed is often the wrong one: a sync conflict copy
+    # ("name 2.md") sorts ahead of the real file, and refreshing it leaves the real file stale
+    # behind a success message. A second file made by a later wrap of the same session is the
+    # other way to get here.
+    one_or_stop() {   # $1 = what was looked for, $2 = the matching files, one per line, $3 = the way out
+      if [ "$(printf '%s\n' "$2" | grep -c . || true)" -gt 1 ]; then
+        echo "✗ More than one session file records $1:"
+        printf '%s\n' "$2" | sed 's/^/    /'
+        echo "  Nothing was synced. Sync the one you mean (edge-cases.md § Forked transcripts):"
+        echo "    $3"
+        exit 1
+      fi
+    }
+
     if [ -n "$SESSION_ID" ]; then
       # Match session file by YAML session_id (handles concurrent sessions correctly)
       # Frontmatter only: a different session whose conversation only QUOTES this id
       # must not match, or its file gets refreshed in place of yours.
-      MATCHES=$(fm_files "session_id: $SESSION_ID" "$SESSIONS_DIR"/20*.md)
-      TARGET=$(printf '%s\n' "$MATCHES" | head -1)
-      # One window should have one file. Two files recording the same id is how a wrap made
-      # after a fork ends up with an empty LOG while this script reports success, so say so.
-      if [ "$(printf '%s\n' "$MATCHES" | grep -c . || true)" -gt 1 ]; then
-        echo "⚠ More than one session file records this session_id; syncing the first one listed:" >&2
-        printf '%s\n' "$MATCHES" | sed 's/^/    /' >&2
-        echo "  If you meant the other, pass its path explicitly. (edge-cases.md § Forked transcripts)" >&2
-      fi
+      TARGET=$(fm_files "session_id: $SESSION_ID" "$SESSIONS_DIR"/20*.md)
+      one_or_stop "this session_id ($SESSION_ID)" "$TARGET" "bash Core/skills/sync/sync-session.sh \"<path>\""
 
       # The desktop app can fork a window into a NEW transcript (new session id) while the
       # window's file is still pinned to an earlier id. No file carries this id, so ask the
@@ -166,10 +174,17 @@ else
       # would make the match below miss.)
       if [ -z "$TARGET" ]; then
         for ANC in $("$PYTHON" "$EXTRACT" --ancestors "$SESSION_ID" 2>/dev/null | tr -d '\r' || true); do
-          for F in $(fm_files "session_id: $ANC" "$SESSIONS_DIR"/20*.md); do
-            if [ -z "$(fm_files 'continued_in:' "$F")" ]; then TARGET="$F"; LEAF="$SESSION_ID"; break; fi
-          done
-          [ -n "$TARGET" ] && break
+          LIVE=""   # the files pinned to this earlier transcript that are not pointers
+          while IFS= read -r F; do   # read by line: a file name can hold a space
+            [ -n "$F" ] || continue
+            if [ -z "$(fm_files 'continued_in:' "$F")" ]; then LIVE="${LIVE:+$LIVE
+}$F"; fi
+          done <<< "$(fm_files "session_id: $ANC" "$SESSIONS_DIR"/20*.md)"
+          # The way out names this session's id: the files are pinned to the EARLIER transcript,
+          # and without the id a sync of one of them would stop at that transcript's end.
+          one_or_stop "the transcript this one continues ($ANC)" "$LIVE" \
+            "$PYTHON $EXTRACT $SESSION_ID \"<path>\""
+          if [ -n "$LIVE" ]; then TARGET="$LIVE"; LEAF="$SESSION_ID"; break; fi
         done
       fi
     fi

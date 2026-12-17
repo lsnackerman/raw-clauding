@@ -79,9 +79,28 @@ write_jsonl('dddd-sessD', [
     {"type": "user", "message": {"content": [{"type": "text", "text": RM + "inline words, unique-marker-D2"}]}},
     {"type": "user", "message": {"content": [{"type": "text", "text": RM}]}},
     {"type": "user", "origin": H, "message": {"content": "<command-message>pickup</command-message>\n<command-name>/pickup</command-name>\n"
-                                                         "<command-args>the task doc, command-args-D</command-args>"}},
-    {"type": "user", "message": {"content": "<command-name>/model</command-name>"}},
+                                                         "<command-args>the task doc, command-args-D\nsecond-line-D</command-args>"}},
+    # the shape the app writes for a built-in command: name first, the other tags indented after it
+    {"type": "user", "message": {"content": "<command-name>/model</command-name>\n            <command-message>model</command-message>\n"
+                                            "            <command-args></command-args>"}},
     {"type": "user", "message": {"content": "<local-command-stdout>local-output-D</local-command-stdout>"}},
+    {"type": "user", "message": {"content": "<local-command-caveat>Caveat: caveat-text-D</local-command-caveat>"}},
+    # local output that itself mentions a command tag is still the app's, and is skipped whole
+    {"type": "user", "message": {"content": "<local-command-stdout>nested-out-D <command-name>/help</command-name></local-command-stdout>"}},
+    # a command with one of the app's notes ahead of its tags is still a command
+    {"type": "user", "origin": H, "message": {"content": RM + "<command-message>wrap</command-message>\n<command-name>/wrap</command-name>\n"
+                                                         "<command-args>after-a-note-D7</command-args>"}},
+    # ...and so is one with an image attached
+    {"type": "user", "origin": H, "message": {"content": [
+        {"type": "text", "text": "<command-message>floor</command-message>\n<command-name>/floor</command-name>\n<command-args>with-image-D8</command-args>"},
+        {"type": "image", "source": {}}]}},
+    # A message that only QUOTES those tags is someone's words, not a command: mid-sentence...
+    {"type": "user", "origin": H, "message": {"content": "I typed <command-name>/add</command-name> earlier and then "
+                                                         "prose-around-D3 <local-command-stdout>quoted-out-D3</local-command-stdout>"}},
+    {"type": "user", "origin": H, "message": {"content": "the output was <local-command-stdout>quoted-out-D4</local-command-stdout>, prose-around-D4"}},
+    # ...or with the quoted tag first.
+    {"type": "user", "origin": H, "message": {"content": "<command-name>/add</command-name> is what I typed, prose-around-D5"}},
+    {"type": "user", "origin": H, "message": {"content": "<local-command-stdout>quoted-out-D6</local-command-stdout> came back, prose-around-D6"}},
     {"type": "user", "message": {"content": [{"type": "text", "text": RM + "<side-sessions-event>app-event-D</side-sessions-event>"}]}},
     # an agent's notice arriving as its own entry (older versions of the app put the result in it): kept
     {"type": "user", "message": {"content": "<task-notification><result>agent-result-D</result></task-notification>"}}])
@@ -461,13 +480,29 @@ def t10():  # a person's words sharing an entry with an app-added <system-remind
     check('T10 words kept beside a system-reminder block', 'unique-marker-D' in o)
     check('T10 words kept after an inline system-reminder', 'unique-marker-D2' in o)
     check('T10 reminder text itself dropped', 'reminder-text-D' not in o)
-    check("T10 a slash command the person typed is kept as their turn, name and arguments",
-          '> /pickup the task doc, command-args-D\n' in o + '\n', [ln for ln in o.splitlines() if 'pickup' in ln])
+    check("T10 a slash command the person typed is kept as their turn, name and arguments, second line and all",
+          '> /pickup the task doc, command-args-D\n> second-line-D\n' in o + '\n', [ln for ln in o.splitlines() if 'pickup' in ln])
     check('T10 a command with no arguments is kept as its name', '> /model\n' in o + '\n')
-    check("T10 the command's own tags stay out", '<command-' not in o and '> pickup' not in o)
-    check("T10 a local command's output is skipped", 'local-output-D' not in o)
-    check("T10 a typed command counts as the person's message", 'Your messages: 1 of 1 in the LOG' in e,
-          e.strip().splitlines()[-1:])
+    check("T10 the command's own tags stay out", '<command-args>' not in o and '<command-message>' not in o and '> pickup' not in o)
+    check("T10 a local command's output and its caveat are skipped", 'local-output-D' not in o and 'caveat-text-D' not in o)
+    check('T10 local output that mentions a command tag is skipped whole, not read as a command',
+          'nested-out-D' not in o and '> /help' not in o)
+    check("T10 a command with an app note ahead of its tags is still a command, and the note stays out",
+          '> /wrap after-a-note-D7\n' in o + '\n' and o.count('reminder-text-D') == 0)
+    check('T10 a command with an image attached is still a command', '> /floor with-image-D8\n' in o + '\n',
+          [ln for ln in o.splitlines() if 'D8' in ln])
+    check('T10 a message that opens with a quoted command tag is kept whole',
+          '> <command-name>/add</command-name> is what I typed, prose-around-D5\n' in o + '\n')
+    check("T10 a message that opens with a quoted piece of a command's output is kept whole",
+          '> <local-command-stdout>quoted-out-D6</local-command-stdout> came back, prose-around-D6\n' in o + '\n')
+    check('T10 a message that only quotes the command tags is kept whole',
+          '> I typed <command-name>/add</command-name> earlier and then prose-around-D3 '
+          '<local-command-stdout>quoted-out-D3</local-command-stdout>\n' in o + '\n',
+          [ln for ln in o.splitlines() if 'D3' in ln or ln == '> /add'])
+    check("T10 a message that quotes a command's output mid-sentence is kept whole",
+          '> the output was <local-command-stdout>quoted-out-D4</local-command-stdout>, prose-around-D4\n' in o + '\n')
+    check("T10 the three typed commands and the four messages quoting tags all count as the person's messages",
+          'Your messages: 7 of 7 in the LOG' in e, e.strip().splitlines()[-1:])
     check('T10 app event (side-sessions-event) skipped', 'app-event-D' not in o)
     check('T10 agent notice (task-notification entry) still captured', 'agent-result-D' in o)
 
@@ -819,7 +854,8 @@ def t27():  # the wrapper matches a session file by its frontmatter, never by it
           r.returncode == 0 and '2026-10-29-nnnn27.md' in r.stdout, (r.returncode, r.stdout[-200:], r.stderr[-200:]))
     check('T27 and refreshes it', 'unique-marker-N0' in read_abs(n_path) and 'stale-N27' not in read_abs(n_path))
     check("T27 a file that only quotes that id in its body is left alone", read_abs(a_path) == a_text)
-    check("T27 and is not counted as a second file for the session", 'More than one session file' not in r.stderr, r.stderr[-300:])
+    check("T27 and is not counted as a second file for the session", 'More than one session file' not in r.stdout + r.stderr,
+          (r.stdout[-300:], r.stderr[-300:]))
     os.remove(a_path); os.remove(n_path)
     # The fork path: a file pinned to the parent is still the window's file when `continued_in:`
     # appears only in its body.
@@ -870,24 +906,68 @@ def t27():  # the wrapper matches a session file by its frontmatter, never by it
     os.remove(n_path)
 
 
-def t27b():  # two files recording one session_id: say so, and sync the first one listed
+def t27b():  # two files recording one session_id: stop and name them, don't pick one
     if not wrapper_tests_run('T27b'):
         return
     d = stage_repo()
-    a_path, b_path = f'{d}/2026-10-28-nnnn28.md', f'{d}/2026-10-29-nnnn28.md'
-    put(a_path, '---\nsession_id: nnnn-sessN\n---\n\n## LOG\n\nstale-A28\n')
-    put(b_path, '---\nsession_id: nnnn-sessN\n---\n\n## RECAP\n\n- keep-B28\n\n## LOG\n\nstale-B28\n')
+    # The copy a file-syncing service makes ("name 2.md") sorts AHEAD of the real file.
+    copy_path, real_path = f'{d}/2026-10-29-nnnn28 2.md', f'{d}/2026-10-29-nnnn28.md'
+    copy_text = '---\nsession_id: nnnn-sessN\n---\n\n## LOG\n\nstale-copy-28\n'
+    real_text = '---\nsession_id: nnnn-sessN\n---\n\n## RECAP\n\n- keep-real-28\n\n## LOG\n\nstale-real-28\n'
+    put(copy_path, copy_text); put(real_path, real_text)
     r = wrapper('nnnn-sessN')
-    check('T27b two files recording one session_id: the wrapper says so and names both',
-          r.returncode == 0 and 'More than one session file records this session_id' in r.stderr
-          and '2026-10-28-nnnn28.md' in r.stderr and '2026-10-29-nnnn28.md' in r.stderr, (r.returncode, r.stderr[-300:]))
-    check('T27b it syncs the first one listed and leaves the other as it was',
-          'unique-marker-N0' in read_abs(a_path) and 'stale-B28' in read_abs(b_path) and 'unique-marker-N0' not in read_abs(b_path))
+    check('T27b two files recording one session_id stop the sync, and both are named',
+          r.returncode == 1 and 'More than one session file records this session_id' in r.stdout
+          and '2026-10-29-nnnn28 2.md' in r.stdout and '2026-10-29-nnnn28.md\n' in r.stdout, (r.returncode, r.stdout[-300:], r.stderr[-200:]))
+    check('T27b neither file is written', read_abs(copy_path) == copy_text and read_abs(real_path) == real_text)
+    check('T27b the way out it prints is the wrapper with a path', 'Core/skills/sync/sync-session.sh "<path>"' in r.stdout, r.stdout[-300:])
     r = wrapper('nnnn-sessN', 'Core/sessions/2026-10-29-nnnn28.md')
-    check('T27b passing a path syncs that file, with no warning',
-          r.returncode == 0 and 'unique-marker-N0' in read_abs(b_path) and 'keep-B28' in read_abs(b_path)
-          and 'More than one session file' not in r.stderr, (r.returncode, r.stderr[-300:]))
-    os.remove(a_path); os.remove(b_path)
+    check('T27b passing a path syncs that file and leaves the other alone',
+          r.returncode == 0 and 'unique-marker-N0' in read_abs(real_path) and 'keep-real-28' in read_abs(real_path)
+          and read_abs(copy_path) == copy_text and 'More than one session file' not in r.stdout + r.stderr,
+          (r.returncode, r.stdout[-300:], r.stderr[-200:]))
+    os.remove(copy_path)
+    put(real_path, real_text)
+    r = wrapper('nnnn-sessN')
+    check('T27b with the copy gone, a plain sync works again',
+          r.returncode == 0 and '2026-10-29-nnnn28.md' in r.stdout and 'unique-marker-N0' in read_abs(real_path),
+          (r.returncode, r.stdout[-200:], r.stderr[-200:]))
+    os.remove(real_path)
+    # The fork path. The window's file is pinned to the parent and has a space in its name:
+    # it must be found whole, not cut in two at the space.
+    spaced = f'{d}/2026-10-29-hhhh28 2.md'
+    put(spaced, '---\nsession_id: hhhh-sessH\n---\n\n## RECAP\n\n- keep-spaced-28\n\n## LOG\n\nold\n')
+    r = wrapper('iiii-sessI')
+    made = sorted(os.listdir(d))
+    check('T27b a file pinned to the parent whose name holds a space is found whole',
+          r.returncode == 0 and 'Target: Core/sessions/2026-10-29-hhhh28 2.md' in r.stdout
+          and 'session_id: iiii-sessI' in read_abs(spaced) and 'keep-spaced-28' in read_abs(spaced)
+          and made == ['2026-10-29-hhhh28 2.md'], (r.returncode, r.stdout[-200:], r.stderr[-200:], made))
+    # Two files pinned to the parent, neither a pointer: stop there too.
+    put(spaced, '---\nsession_id: hhhh-sessH\n---\n\n## LOG\n\nold-copy\n')
+    twin = f'{d}/2026-10-29-hhhh28.md'
+    put(twin, '---\nsession_id: hhhh-sessH\n---\n\n## LOG\n\nold-real\n')
+    r = wrapper('iiii-sessI')
+    check('T27b two files pinned to the transcript this one continues stop the sync too',
+          r.returncode == 1 and 'More than one session file records the transcript this one continues' in r.stdout
+          and 'old-copy' in read_abs(spaced) and 'old-real' in read_abs(twin), (r.returncode, r.stdout[-300:], r.stderr[-200:]))
+    check("T27b there the way out names this session's id, since the files are pinned to the earlier one",
+          'Core/skills/sync/extract-session.py iiii-sessI "<path>"' in r.stdout, r.stdout[-300:])
+    # Follow it, with no session variable set (the case where the wrapper with a path would stop
+    # at the earlier transcript's end): the file moves forward, and a plain sync works again.
+    o, e, c = run('iiii-sessI', 'Core/sessions/2026-10-29-hhhh28.md')
+    r = wrapper('iiii-sessI')
+    check('T27b following it brings that file up to this session, and a plain sync then finds it',
+          c == 0 and 'session_id: iiii-sessI' in read_abs(twin) and 'unique-marker-I2' in read_abs(twin)
+          and r.returncode == 0 and 'Target: Core/sessions/2026-10-29-hhhh28.md' in r.stdout and 'old-copy' in read_abs(spaced),
+          (c, e.strip()[-200:], r.returncode, r.stdout[-200:]))
+    # ...but a pointer (a file already stubbed) beside the live one is not a second file.
+    put(twin, '---\nsession_id: hhhh-sessH\ncontinued_in: zzzz\n---\n\n## LOG\n\n*pointer*\n')
+    r = wrapper('iiii-sessI')
+    check('T27b a pointer beside the live file is not counted',
+          r.returncode == 0 and 'Target: Core/sessions/2026-10-29-hhhh28 2.md' in r.stdout
+          and 'session_id: iiii-sessI' in read_abs(spaced), (r.returncode, r.stdout[-200:], r.stderr[-200:]))
+    os.remove(spaced); os.remove(twin)
 
 
 def t20b():  # a file in another encoding beside the output (a note saved by some other program)
